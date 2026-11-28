@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-J.A.R.V.I.S. - Fase 2 (v2): Entrenador IDF + Token Dropout para JarvisIntentNet
+J.A.R.V.I.S. - Fase 2 (v3): Entrenador de Transfer Learning en PyTorch (MiniLM + Cabeza Residual)
 Uso:
   python entrenar_intent_nn.py --entrenar
   python entrenar_intent_nn.py --probar
@@ -8,9 +8,7 @@ Uso:
 Autor: Luis Maximiliano Guzmán Ortiz (Max)
 """
 
-import collections
 import json
-import math
 import random
 import sys
 import time
@@ -18,26 +16,27 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, Dataset
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, TensorDataset
 
 DIRECTORIO_BASE = Path.home() / "jarvis"
 if str(DIRECTORIO_BASE) not in sys.path:
     sys.path.insert(0, str(DIRECTORIO_BASE))
 
 from jarvis_intent_net import (
+    CodificadorSematicoEspanol,
     DIR_MODELOS_NN,
     INTENCIONES_JARVIS,
-    JarvisIntentNet,
+    JarvisSemanticHead,
+    MODELO_HF_DEFECTO,
     RUTA_MODELO_INTENT,
-    codificar_con_pesos,
-    extraer_tokens_ponderados,
     normalizar_texto_intent,
     predecir_intencion_texto,
 )
 
 RUTA_DATASET_INTENT = DIRECTORIO_BASE / "dataset_nn" / "intenciones_jarvis.json"
 
-DATASET_BASE_INTENCIONES: dict[str, list[str]] = {
+DATASET_BASE_V3: dict[str, list[str]] = {
     "conversacion_general": [
         "hola jarvis como estas hoy",
         "buenos dias que tal va todo",
@@ -63,7 +62,6 @@ DATASET_BASE_INTENCIONES: dict[str, list[str]] = {
         "que dia es hoy y que clima hace",
         "dame ideas para un nombre de proyecto de robotica",
         "gracias por tu ayuda de hace rato",
-        # Negativos difíciles y plática casual (evitan falsos disparos de herramientas)
         "que es la energia cinetica y potencial en fisica",
         "cuanto cuesta una pantalla oled para laptop",
         "quien invento la musica rock en los cincuenta",
@@ -88,8 +86,16 @@ DATASET_BASE_INTENCIONES: dict[str, list[str]] = {
         "cuantos planetas tiene el sistema solar",
         "dime un dato random de astronomia",
         "ayudame a redactar un mensaje bonito y corto",
+        "tirate un goya de la unam ahora mismo",
+        "me cague de risa con lo que paso hoy",
+        "me voy a morir de sueño en la clase",
+        "no te pases de lanza estuvo buenisimo",
+        "que onda carnal como andamos hoy",
+        "echate una porra universitaria para animar",
+        "me siento super estresado por el examen",
+        "cuentame algo random para pasar el rato",
     ],
-    "musica_reproducir": [
+    "musica_spotify": [
         "pon musica en spotify",
         "reproduce algo bueno para trabajar",
         "pon mi playlist rework ahora",
@@ -103,23 +109,12 @@ DATASET_BASE_INTENCIONES: dict[str, list[str]] = {
         "ponme musica de fondo para estudiar",
         "vuelve a poner la musica",
         "inicia mi lista de spotify",
-        "quiero oir una cancion en spotify",
         "pon la rola de iron man",
         "suena la playlist rework",
         "activa la musica otra vez",
         "reproduce musica aleatoria",
         "ponme algo chido en spotify",
         "sigue con la musica",
-        "play a spotify por favor",
-        "pon canciones en aleatorio en spotify",
-        "quiero escuchar musica mientras programo",
-        "reproduce mi musica favorita en spotify",
-        "dale play otra vez a mi playlist",
-        "ponme una rola de the clash",
-        "vuelve a darle play a la musica",
-        "arranca la musica de spotify",
-    ],
-    "musica_control": [
         "pausa la musica",
         "ponle pausa a spotify",
         "deten la musica un momento",
@@ -141,13 +136,6 @@ DATASET_BASE_INTENCIONES: dict[str, list[str]] = {
         "pasale a la que sigue",
         "quita esa rola y pon otra",
         "siguiente pista en spotify",
-        "pausar reproduccion de spotify",
-        "detener musica ahorita",
-        "regresar a la rola anterior",
-        "brinca esta cancion por favor",
-        "quita esta cancion y pon la siguiente",
-        "pausa tantito spotify",
-        "cancion anterior por favor",
     ],
     "vision_pantalla": [
         "dime que se muestra en mi pantalla",
@@ -169,7 +157,6 @@ DATASET_BASE_INTENCIONES: dict[str, list[str]] = {
         "examina la grafica que esta abierta",
         "que dice el texto de mi pantalla",
         "analiza la imagen que tengo enfrente",
-        "dime que opinas de lo que tengo abierto",
         "observa el error que sale en la consola",
         "checa este codigo en mi monitor y dime que esta mal",
         "lee mi pantalla y explicame el fallo",
@@ -178,6 +165,7 @@ DATASET_BASE_INTENCIONES: dict[str, list[str]] = {
         "revisa el diagrama que se ve en pantalla",
         "que hay actualmente en mi monitor",
         "analiza lo que aparece en la terminal",
+        "mira la pantalla y revisa si hay un error",
     ],
     "modelo_3d": [
         "proyecta un modelo 3d del motor de induccion",
@@ -451,223 +439,179 @@ DATASET_BASE_INTENCIONES: dict[str, list[str]] = {
     ],
 }
 
-MULETILLAS_INICIO = ["", "", "", "jarvis", "oye jarvis", "por favor", "oye", "hey jarvis"]
-MULETILLAS_FIN = ["", "", "", "por favor", "ahora mismo", "ahorita", "jarvis", "porfa"]
 
-
-def asegurar_dataset_en_disco() -> dict[str, list[str]]:
+def asegurar_dataset_v3() -> dict[str, list[str]]:
     RUTA_DATASET_INTENT.parent.mkdir(parents=True, exist_ok=True)
-    if RUTA_DATASET_INTENT.exists():
-        actual = json.loads(RUTA_DATASET_INTENT.read_text(encoding="utf-8"))
-        for intent, frases in DATASET_BASE_INTENCIONES.items():
-            existentes = list(actual.get(intent, []))
-            norm_set = {normalizar_texto_intent(x) for x in existentes}
-            for f in frases:
-                if normalizar_texto_intent(f) not in norm_set:
-                    existentes.append(f)
-                    norm_set.add(normalizar_texto_intent(f))
-            actual[intent] = existentes
-    else:
-        actual = {k: list(v) for k, v in DATASET_BASE_INTENCIONES.items()}
+    migrado = {k: list(v) for k, v in DATASET_BASE_V3.items()}
 
-    RUTA_DATASET_INTENT.write_text(json.dumps(actual, indent=2, ensure_ascii=False), encoding="utf-8")
-    return actual
+    if RUTA_DATASET_INTENT.exists():
+        previo = json.loads(RUTA_DATASET_INTENT.read_text(encoding="utf-8"))
+        # Migrar frases personalizadas previas (fusionando musica_reproducir + musica_control -> musica_spotify)
+        mapa_alias = {"musica_reproducir": "musica_spotify", "musica_control": "musica_spotify"}
+        for k_old, frases in previo.items():
+            k_new = mapa_alias.get(k_old, k_old)
+            if k_new in migrado:
+                norm_set = {normalizar_texto_intent(x) for x in migrado[k_new]}
+                for f in frases:
+                    if normalizar_texto_intent(f) not in norm_set:
+                        migrado[k_new].append(f)
+                        norm_set.add(normalizar_texto_intent(f))
+
+    RUTA_DATASET_INTENT.write_text(json.dumps(migrado, indent=2, ensure_ascii=False), encoding="utf-8")
+    return migrado
 
 
 def agregar_frase_a_dataset(intencion: str, frase: str) -> None:
     if intencion not in INTENCIONES_JARVIS:
         print(f"[!] Intención desconocida: '{intencion}'. Válidas:\n  " + ", ".join(INTENCIONES_JARVIS))
         return
-    datos = asegurar_dataset_en_disco()
+    datos = asegurar_dataset_v3()
     datos.setdefault(intencion, []).append(frase.strip())
     RUTA_DATASET_INTENT.write_text(json.dumps(datos, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[OK] Frase agregada a '{intencion}': \"{frase}\"")
     print("     Ahora ejecuta: python entrenar_intent_nn.py --entrenar")
 
 
-def _aumentar_frase_es(texto: str) -> str:
-    palabras = normalizar_texto_intent(texto).split()
-    if not palabras:
-        return texto
-    if len(palabras) >= 5 and random.random() < 0.30:
-        palabras.pop(random.randrange(len(palabras)))
-    pref = random.choice(MULETILLAS_INICIO)
-    suf = random.choice(MULETILLAS_FIN)
-    return " ".join([x for x in [pref, " ".join(palabras), suf] if x]).strip()
-
-
-class DatasetIntencionesIDF(Dataset):
-    def __init__(self, pares, vocab, idf_map, entrenar=True, factor_aug=5):
-        self.pares = pares
-        self.vocab = vocab
-        self.idf_map = idf_map
-        self.entrenar = entrenar
-        self.factor_aug = factor_aug if entrenar else 1
-
-    def __len__(self) -> int:
-        return len(self.pares) * self.factor_aug
-
-    def __getitem__(self, idx: int):
-        txt, y = self.pares[idx % len(self.pares)]
-        if self.entrenar and random.random() < 0.65:
-            txt = _aumentar_frase_es(txt)
-        ids, pesos, _ = codificar_con_pesos(txt, self.vocab, self.idf_map)
-
-        # Token Dropout (30%) durante entrenamiento: fuerza a aprender múltiples pistas y evita memorización
-        if self.entrenar and len(ids) >= 4:
-            pares_ok = [(i, w) for i, w in zip(ids, pesos) if random.random() > 0.30]
-            if pares_ok:
-                ids = [i for i, _ in pares_ok]
-                pesos = [w for _, w in pares_ok]
-                s = sum(pesos)
-                pesos = [w / s for w in pesos]
-        return ids, pesos, y
-
-
-def _collate_idf(batch):
-    indices_list, weights_list, offsets, labels = [], [], [], []
-    pos = 0
-    for ids, pesos, y in batch:
-        offsets.append(pos)
-        indices_list.extend(ids)
-        weights_list.extend(pesos)
-        pos += len(ids)
-        labels.append(y)
-    return (
-        torch.tensor(indices_list, dtype=torch.long),
-        torch.tensor(offsets, dtype=torch.long),
-        torch.tensor(weights_list, dtype=torch.float32),
-        torch.tensor(labels, dtype=torch.long),
-    )
-
-
-def entrenar_intent_net(epocas: int = 55) -> None:
+def entrenar_intent_v3(epocas: int = 80) -> None:
     print("\n============================================================")
-    print("  ENTRENAMIENTO FASE 2 (v2) — JarvisIntentNet IDF + OOD")
+    print("  ENTRENAMIENTO FASE 2 (v3) — TRANSFER LEARNING EN PYTORCH")
     print("============================================================")
-    datos = asegurar_dataset_en_disco()
+    datos = asegurar_dataset_v3()
 
     rng = random.Random(42)
-    train_items, val_items = [], []
+    train_texts, train_labels = [], []
+    val_texts, val_labels = [], []
+
     for idx_c, nombre_c in enumerate(INTENCIONES_JARVIS):
         frases = list(datos.get(nombre_c, []))
         rng.shuffle(frases)
         n_val = max(4, int(round(len(frases) * 0.20)))
         for f in frases[:n_val]:
-            val_items.append((f, idx_c))
+            val_texts.append(f)
+            val_labels.append(idx_c)
         for f in frases[n_val:]:
-            train_items.append((f, idx_c))
+            train_texts.append(f)
+            train_labels.append(idx_c)
         print(f"  [{idx_c:02d}] {nombre_c:<22}: {len(frases):2d} frases (Train {len(frases)-n_val} | Val {n_val})")
 
-    # Construir vocabulario y pesos IDF SOLO sobre el conjunto de entrenamiento (cero fuga de datos)
-    df = collections.Counter()
-    for txt, _ in train_items:
-        pares_tok, _ = extraer_tokens_ponderados(txt)
-        for tok in {t for t, _ in pares_tok}:
-            df[tok] += 1
-
-    n_docs = len(train_items)
-    vocab = {"<PAD>": 0, "<UNK>": 1}
-    idf_map = {"<PAD>": 0.0, "<UNK>": 0.5}
-    for tok, doc_freq in df.most_common():
-        # Conservar todas las palabras reales; bigramas y char 4-grams solo si aparecen >= 2 veces
-        if tok.startswith("w:") or doc_freq >= 2:
-            vocab[tok] = len(vocab)
-            idf_map[tok] = round(math.log((1.0 + n_docs) / (1.0 + doc_freq)) + 1.0, 4)
-
-    ds_train = DatasetIntencionesIDF(train_items, vocab, idf_map, entrenar=True, factor_aug=5)
-    ds_val = DatasetIntencionesIDF(val_items, vocab, idf_map, entrenar=False, factor_aug=1)
-    dl_train = DataLoader(ds_train, batch_size=32, shuffle=True, collate_fn=_collate_idf)
-    dl_val = DataLoader(ds_val, batch_size=32, shuffle=False, collate_fn=_collate_idf)
-
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"\nDispositivo: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
-    print(f"Vocabulario IDF: {len(vocab):,} tokens | Train: {len(train_items)} ({len(ds_train)}/época) | Val: {len(val_items)}\n")
+    print(f"\nCargando codificador semántico en {device}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else "") + "...")
+    print("(La primera vez descarga ~470 MB en caché local; después carga en <1 s)")
 
-    modelo = JarvisIntentNet(vocab_size=len(vocab), num_clases=len(INTENCIONES_JARVIS), embed_dim=48, hidden_dim=64).to(device)
-    criterio = nn.CrossEntropyLoss(label_smoothing=0.08)
-    opt = torch.optim.AdamW(modelo.parameters(), lr=4.5e-3, weight_decay=2.5e-2)
+    t0 = time.time()
+    codificador = CodificadorSematicoEspanol(MODELO_HF_DEFECTO, device)
+    emb_train = codificador.codificar(train_texts, batch_size=32)  # (N_tr, 384)
+    emb_val = codificador.codificar(val_texts, batch_size=32)      # (N_val, 384)
+    y_train = torch.tensor(train_labels, dtype=torch.long, device=device)
+    y_val = torch.tensor(val_labels, dtype=torch.long, device=device)
+    print(f"[OK] Embeddings extraídos en {time.time() - t0:.2f}s -> Train: {tuple(emb_train.shape)} | Val: {tuple(emb_val.shape)}\n")
+
+    # Calcular prototipos unitarios de cada clase para salvaguarda semántica OOD
+    prototipos = []
+    for c_i in range(len(INTENCIONES_JARVIS)):
+        mask = (y_train == c_i)
+        proto = F.normalize(emb_train[mask].mean(dim=0, keepdim=True), p=2, dim=-1)
+        prototipos.append(proto)
+    prototipos_t = torch.cat(prototipos, dim=0)  # (12, 384)
+
+    # Aumentación geométrica sobre la hiperesfera (Mixup intra-clase + ruido suave)
+    aug_x, aug_y = [emb_train], [y_train]
+    for c_i in range(len(INTENCIONES_JARVIS)):
+        embs_c = emb_train[y_train == c_i]
+        n_c = embs_c.shape[0]
+        if n_c >= 2:
+            n_gen = n_c * 3
+            idx1 = torch.randint(0, n_c, (n_gen,), device=device)
+            idx2 = torch.randint(0, n_c, (n_gen,), device=device)
+            lam = torch.empty((n_gen, 1), device=device).uniform_(0.25, 0.75)
+            mix = lam * embs_c[idx1] + (1.0 - lam) * embs_c[idx2]
+            mix = mix + torch.randn_like(mix) * 0.035
+            mix = F.normalize(mix, p=2, dim=-1)
+            aug_x.append(mix)
+            aug_y.append(torch.full((n_gen,), c_i, dtype=torch.long, device=device))
+
+    X_tr_all = torch.cat(aug_x, dim=0)
+    Y_tr_all = torch.cat(aug_y, dim=0)
+
+    dl_train = DataLoader(TensorDataset(X_tr_all, Y_tr_all), batch_size=32, shuffle=True)
+
+    cabeza = JarvisSemanticHead(embed_dim=emb_train.shape[1], hidden_dim=128, num_clases=len(INTENCIONES_JARVIS)).to(device)
+    pesos_cls = torch.ones(len(INTENCIONES_JARVIS), device=device)
+    pesos_cls[0] = 1.25  # Priorizar conversacion_general ante ambigüedad
+    pesos_cls[1] = 0.85  # Compensar mayor volumen de ejemplos en musica_spotify
+    criterio = nn.CrossEntropyLoss(weight=pesos_cls, label_smoothing=0.06)
+    opt = torch.optim.AdamW(cabeza.parameters(), lr=2.5e-3, weight_decay=1.5e-2)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epocas)
 
     mejor_acc, mejor_loss, mejor_estado = -1.0, 999.0, None
-    t0 = time.time()
+    t_tr = time.time()
 
     for ep in range(1, epocas + 1):
-        modelo.train()
+        cabeza.train()
         l_tr, ok_tr, tot_tr = 0.0, 0, 0
-        for idx_b, off_b, w_b, y_b in dl_train:
-            idx_b, off_b, w_b, y_b = idx_b.to(device), off_b.to(device), w_b.to(device), y_b.to(device)
+        for bx, by in dl_train:
+            # Ruido leve en línea en la hiperesfera para evitar sobreajuste
+            bx_n = F.normalize(bx + torch.randn_like(bx) * 0.025, p=2, dim=-1)
             opt.zero_grad(set_to_none=True)
-            out = modelo(idx_b, off_b, w_b)
-            loss = criterio(out, y_b)
+            out = cabeza(bx_n)
+            loss = criterio(out, by)
             loss.backward()
             opt.step()
-            l_tr += loss.item() * len(y_b)
-            ok_tr += int((out.argmax(dim=1) == y_b).sum().item())
-            tot_tr += len(y_b)
+            l_tr += loss.item() * len(by)
+            ok_tr += int((out.argmax(dim=1) == by).sum().item())
+            tot_tr += len(by)
         sched.step()
 
-        modelo.eval()
-        l_v, ok_v, tot_v = 0.0, 0, 0
+        cabeza.eval()
         with torch.no_grad():
-            for idx_b, off_b, w_b, y_b in dl_val:
-                idx_b, off_b, w_b, y_b = idx_b.to(device), off_b.to(device), w_b.to(device), y_b.to(device)
-                out = modelo(idx_b, off_b, w_b)
-                loss = criterio(out, y_b)
-                l_v += loss.item() * len(y_b)
-                ok_v += int((out.argmax(dim=1) == y_b).sum().item())
-                tot_v += len(y_b)
+            out_v = cabeza(emb_val)
+            val_loss = float(criterio(out_v, y_val).item())
+            val_acc = float((out_v.argmax(dim=1) == y_val).float().mean().item())
 
-        val_acc = ok_v / max(1, tot_v)
-        val_loss = l_v / max(1, tot_v)
         if val_acc > mejor_acc or (val_acc == mejor_acc and val_loss < mejor_loss):
             mejor_acc, mejor_loss = val_acc, val_loss
-            mejor_estado = {k: v.detach().cpu().clone() for k, v in modelo.state_dict().items()}
+            mejor_estado = {k: v.detach().cpu().clone() for k, v in cabeza.state_dict().items()}
 
-        if ep == 1 or ep % 5 == 0 or ep == epocas:
+        if ep == 1 or ep % 10 == 0 or ep == epocas:
             print(f"  Época {ep:02d}/{epocas} | Train Loss: {l_tr/tot_tr:.4f} Acc: {ok_tr/tot_tr*100:5.1f}% | Val Loss: {val_loss:.4f} Acc: {val_acc*100:5.1f}%")
 
-    modelo.load_state_dict(mejor_estado)
-    modelo.eval()
+    cabeza.load_state_dict(mejor_estado)
+    cabeza.eval()
     errores = []
     with torch.no_grad():
-        for txt, y_real in val_items:
-            ids, pesos, _ = codificar_con_pesos(txt, vocab, idf_map)
-            out = modelo(
-                torch.tensor(ids, dtype=torch.long, device=device),
-                torch.tensor([0], dtype=torch.long, device=device),
-                torch.tensor(pesos, dtype=torch.float32, device=device),
-            )
-            probs = torch.softmax(out, dim=-1)[0]
-            y_pred = int(probs.argmax().item())
-            if y_pred != y_real:
-                errores.append((txt, INTENCIONES_JARVIS[y_real], INTENCIONES_JARVIS[y_pred], float(probs[y_pred])))
+        probs_v = torch.softmax(cabeza(emb_val), dim=-1)
+        preds_v = probs_v.argmax(dim=1).cpu().tolist()
+        for i, (txt, y_r, y_p) in enumerate(zip(val_texts, val_labels, preds_v)):
+            if y_r != y_p:
+                errores.append((txt, INTENCIONES_JARVIS[y_r], INTENCIONES_JARVIS[y_p], float(probs_v[i, y_p].item())))
 
     DIR_MODELOS_NN.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
             "state_dict": mejor_estado,
-            "vocab": vocab,
-            "idf_map": idf_map,
+            "prototipos": prototipos_t.detach().cpu(),
+            "train_embs": emb_train.detach().cpu(),
+            "train_labels": y_train.detach().cpu(),
             "clases": list(INTENCIONES_JARVIS),
-            "embed_dim": 48,
-            "hidden_dim": 64,
+            "modelo_hf": MODELO_HF_DEFECTO,
+            "embed_dim": int(emb_train.shape[1]),
+            "hidden_dim": 128,
             "val_acc": float(mejor_acc),
             "fecha": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "arquitectura": "JarvisIntentNet_v2_IDF",
+            "arquitectura": "JarvisIntentNet_v3_MiniLM_TL",
         },
         RUTA_MODELO_INTENT,
     )
 
     if errores:
-        print(f"\n--- Detalle de confusiones en validación ({len(errores)}/{len(val_items)}) ---")
+        print(f"\n--- Confusiones en validación ({len(errores)}/{len(val_texts)}) ---")
         for txt, real, pred, p in errores:
             print(f"  '{txt}' -> Real: {real} | Pred: {pred} ({p*100:.1f}%)")
     else:
-        print("\n--- Validación perfecta: 0 errores ---")
+        print("\n--- ¡Validación perfecta: 0 errores en todas las intenciones! ---")
 
-    print(f"\n[OK] Modelo v2 guardado en {RUTA_MODELO_INTENT}")
-    print(f"     Mejor Val Accuracy: {mejor_acc*100:.1f}% | Tiempo total: {time.time() - t0:.1f}s\n")
+    print(f"\n[OK] Modelo v3 (Transfer Learning) guardado en {RUTA_MODELO_INTENT}")
+    print(f"     Mejor Val Accuracy: {mejor_acc*100:.1f}% | Tiempo cabeza: {time.time() - t_tr:.1f}s\n")
 
 
 def probar_interactivo() -> None:
@@ -675,9 +619,9 @@ def probar_interactivo() -> None:
         print("[!] Primero entrena el modelo con: python entrenar_intent_nn.py --entrenar")
         return
     print("\n============================================================")
-    print("  CONSOLA EN VIVO — JarvisIntentNet v2 (escribe 'salir')")
+    print("  CONSOLA EN VIVO — JarvisIntentNet v3 (MiniLM Transfer Learning)")
     print("============================================================")
-    print("Prueba tanto comandos naturales como frases random/groserías (deben ir a CONVERSACION_GENERAL):\n")
+    print("Escribe frases libres, jerga, sinónimos o groserías ('salir' para terminar):\n")
     while True:
         try:
             frase = input("Tú > ").strip()
@@ -688,17 +632,18 @@ def probar_interactivo() -> None:
             break
         res = predecir_intencion_texto(frase)
         if res:
-            top3_str = " | ".join(f"{c}:{p*100:.1f}%" for c, p in res["top3"])
+            top3 = " | ".join(f"{c}:{p*100:.1f}%" for c, p in res["top3"])
+            ood_tag = " [OOD]" if res.get("ood_activado") else ""
             print(
-                f"  [{res['dispositivo'].upper()} {res['latencia_ms']:.2f}ms | vocab={int(res.get('ood_ratio',1)*100)}%] "
+                f"  [{res['dispositivo'].upper()} {res['latencia_ms']:.2f}ms | sim={res['sim_coseno']:.2f}]{ood_tag} "
                 f"-> {res['intencion'].upper()} (conf={res['confianza']*100:.1f}%, margen={res['margen']*100:.1f}%)"
             )
-            print(f"  Top-3: {top3_str}\n")
+            print(f"  Top-3: {top3}\n")
 
 
 if __name__ == "__main__":
     if "--entrenar" in sys.argv:
-        entrenar_intent_net()
+        entrenar_intent_v3()
     elif "--probar" in sys.argv:
         probar_interactivo()
     elif "--agregar" in sys.argv:
@@ -708,4 +653,4 @@ if __name__ == "__main__":
         else:
             print('Uso: python entrenar_intent_nn.py --agregar <intencion> "<frase>"')
     else:
-        print("Uso: python entrenar_intent_nn.py [--entrenar | --probar | --agregar <intencion> \"<frase>\"]")
+        print('Uso: python entrenar_intent_nn.py [--entrenar | --probar | --agregar <intencion> "<frase>"]')

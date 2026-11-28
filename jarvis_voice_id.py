@@ -452,6 +452,60 @@ def ajustar_umbral_manual(nuevo_umbral: float) -> None:
     print(f"[OK] Umbrales actualizados -> Silencio: {datos['umbral']} | Música/Ruido: {datos['umbral_ruido']}")
 
 
+# =====================================================================
+# FASE 3 PYTORCH: FUSIÓN CON JarvisVoiceEmbedder
+# =====================================================================
+try:
+    from jarvis_voice_embedder import (
+        verificar_hablante_neuronal as _verificar_voice_nn,
+        calentar_gpu_voice as _calentar_gpu_voice_nn,
+    )
+except Exception:
+    def _verificar_voice_nn(_wav, musica_activa=False):
+        return None
+    def _calentar_gpu_voice_nn():
+        return None
+
+
+_verificar_hablante_v4_clasico = verificar_hablante
+
+
+def verificar_hablante(wav_bytes: bytes, musica_activa: bool = False) -> tuple[bool, float, str]:
+    es_v4, score_v4, det_v4 = _verificar_hablante_v4_clasico(wav_bytes, musica_activa=musica_activa)
+    res_nn = _verificar_voice_nn(wav_bytes, musica_activa=musica_activa)
+    if not res_nn:
+        return es_v4, score_v4, det_v4
+
+    score_nn = float(res_nn["score"])
+    umb_nn = float(res_nn["umbral"])
+    # Extraer umbral v4 desde el perfil o usar valor seguro
+    umb_v4 = 0.696 if musica_activa else 0.781
+    try:
+        if ARCHIVO_PERFIL_VOZ.exists():
+            p_json = json.loads(ARCHIVO_PERFIL_VOZ.read_text(encoding="utf-8"))
+            umb_v4 = float(p_json.get("umbral_ruido", 0.696) if musica_activa else p_json.get("umbral", 0.781))
+    except Exception:
+        pass
+
+    margen_nn = score_nn - umb_nn
+    margen_v4 = score_v4 - umb_v4
+
+    # Decisión híbrida dominada por la red neuronal (78% PyTorch + 22% MFCC v4)
+    if margen_nn >= 0.10:
+        es_max = True
+    elif margen_nn <= -0.14:
+        es_max = False
+    else:
+        es_max = (0.78 * margen_nn + 0.22 * margen_v4) >= 0.0
+
+    score_comb = float(np.clip(0.78 * score_nn + 0.22 * score_v4, 0.0, 1.0))
+    det_comb = (
+        f"Score={score_comb:.3f} [NN={score_nn:.3f}(umb {umb_nn:.3f}, {res_nn['latencia_ms']}ms) | "
+        f"v4={score_v4:.3f} | Mus={'SI' if musica_activa else 'NO'}]"
+    )
+    return es_max, score_comb, det_comb
+
+
 if __name__ == "__main__":
     if "--enroll" in sys.argv:
         entrenar_perfil_vocal_max()

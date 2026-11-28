@@ -75,6 +75,12 @@ except Exception:
     def calentar_gpu_intent():
         return None
 
+try:
+    from jarvis_voice_embedder import calentar_gpu_voice
+except Exception:
+    def calentar_gpu_voice():
+        return None
+
 from jarvis_tts_fast import hablar_en_pipeline
 from jarvis_memory import (
     depurar_y_actualizar_todo_el_contexto,
@@ -2237,6 +2243,7 @@ def bucle_comandos_voz_post_inicio() -> None:
     lanzar_hud_holografico(animacion="NORMAL", fullscreen=False)
     calentar_gpu_audio()
     calentar_gpu_intent()
+    calentar_gpu_voice()
     iniciar_centinela_proactivo()
     escribir_estado_hud("EN LÍNEA", "Mark XIV Neural | AudioCNN + Biometría v4", fullscreen=False)
 

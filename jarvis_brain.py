@@ -942,11 +942,6 @@ except Exception:
 
 
 def _enrutar_frase_con_intent_net(texto_original: str) -> str:
-    """
-    Si el usuario formula una orden natural sin las palabras clave rígidas,
-    JarvisIntentNet (PyTorch) identifica la intención con alta confianza y la enlaza
-    al subsistema correcto sin alterar ninguna función existente.
-    """
     res = _predecir_intencion_nn(texto_original)
     if not res:
         return texto_original
@@ -955,22 +950,30 @@ def _enrutar_frase_con_intent_net(texto_original: str) -> str:
     conf = res["confianza"]
     margen = res["margen"]
     t_norm = _norm_intent_nn(texto_original)
-    print(f"[PyTorch IntentNet {res['latencia_ms']}ms] {intencion} (conf={conf*100:.1f}%, margen={margen*100:.1f}%)")
+    print(f"[PyTorch IntentNet v3 {res['latencia_ms']}ms] {intencion} (conf={conf*100:.1f}%, margen={margen*100:.1f}%, sim={res.get('sim_coseno',0):.2f})")
 
     if intencion == "conversacion_general":
         return texto_original
 
-    # Umbral de seguridad extra alto para apagado del sistema
     if intencion == "apagar_sistema":
         if conf >= 0.92 and margen >= 0.55 and not any(k in t_norm for k in ("apaga la laptop", "apaga el sistema")):
             return f"apaga la laptop ({texto_original})"
         return texto_original
 
-    # Para el resto de herramientas exigimos confianza >= 76% y margen >= 25%
     if conf < 0.76 or margen < 0.25:
         return texto_original
 
-    if intencion == "vision_pantalla":
+    if intencion == "musica_spotify":
+        if any(k in t_norm for k in ("pausa", "deten", "para", "quita la musica", "silencia", "calla", "cierra spotify")):
+            return "pausa la música"
+        if any(k in t_norm for k in ("siguiente", "cambia", "otra", "salta", "brinca", "adelanta", "pasale", "sigue")):
+            return "siguiente canción"
+        if any(k in t_norm for k in ("anterior", "atras", "regresa", "pasada", "vuelve a la pista")):
+            return "canción anterior"
+        if not any(k in t_norm for k in ("spotify", "reproduce", "pon musica", "rework")):
+            return f"pon música: {texto_original}"
+
+    elif intencion == "vision_pantalla":
         if not any(k in t_norm for k in ("pantalla", "analiza este codigo")):
             return f"dime qué se muestra en mi pantalla y responde esto: {texto_original}"
 
@@ -982,18 +985,6 @@ def _enrutar_frase_con_intent_net(texto_original: str) -> str:
         if "investiga" not in t_norm:
             return f"investiga a fondo {texto_original}"
 
-    elif intencion == "musica_control":
-        if not any(k in t_norm for k in ("pausa", "siguiente", "anterior", "cambia la cancion", "cambia de cancion")):
-            if any(k in t_norm for k in ("otra", "rola", "salta", "adelanta", "sigue", "cambia")):
-                return "siguiente canción"
-            if any(k in t_norm for k in ("atras", "regresa", "pasada", "antes")):
-                return "canción anterior"
-            return "pausa la música"
-
-    elif intencion == "musica_reproducir":
-        if not any(k in t_norm for k in ("spotify", "reproduce", "pon musica", "rework")):
-            return f"pon música: {texto_original}"
-
     elif intencion == "classroom_memoria":
         if not any(k in t_norm for k in ("classroom", "gmail", "correo", "memoria", "recuerda", "ya entregue")):
             if any(k in t_norm for k in ("entregue", "termine", "subi", "acabe", "hecho", "complet")):
@@ -1002,7 +993,7 @@ def _enrutar_frase_con_intent_net(texto_original: str) -> str:
 
     elif intencion == "grabacion_clips":
         if not any(k in t_norm for k in ("clipea", "graba mi pantalla", "caja negra", "deten la grabacion")):
-            if any(k in t_norm for k in ("deten", "para", "termina", "corta")):
+            if any(k in t_norm for k in ("deten", "para", "termina", "corta", "frena")):
                 return "detén la grabación"
             return "clipea esto"
 
@@ -1010,13 +1001,13 @@ def _enrutar_frase_con_intent_net(texto_original: str) -> str:
         if not any(k in t_norm for k in ("ahorro de bateria", "teclado", "ventiladores", "estado del sistema")):
             if any(k in t_norm for k in ("pila", "bateria", "ahorra", "aguante", "dure")):
                 return "activa ahorro de batería"
-            if any(k in t_norm for k in ("teclado", "luces", "luz")):
+            if any(k in t_norm for k in ("teclado", "luces", "luz", "rgb")):
                 return f"luz del teclado: {texto_original}"
             return f"dime el estado del sistema: {texto_original}"
 
     elif intencion == "modo_silencio":
         if not any(k in t_norm for k in ("modo silencio", "no me molestes", "despierta")):
-            if any(k in t_norm for k in ("sal", "vuelve", "termine", "acabe", "hablar", "reactiva", "desactiva")):
+            if any(k in t_norm for k in ("sal", "vuelve", "termine", "acabe", "hablar", "reactiva", "desactiva", "quita")):
                 return "despierta del modo silencio"
             return "activa el modo silencio"
 
