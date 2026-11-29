@@ -2562,132 +2562,167 @@ def ejecutar_protocolo_inicio() -> None:
         time.sleep(0.2)
 
 
+def _desbloquear_sesion_infalible() -> None:
+    """Desbloquea la pantalla de Ubuntu inmediatamente usando loginctl + GNOME ScreenSaver."""
+    comandos = [
+        ["sudo", "-n", "/usr/bin/loginctl", "unlock-sessions"],
+        ["loginctl", "unlock-sessions"],
+        [
+            "gdbus", "call", "--session",
+            "--dest", "org.gnome.ScreenSaver",
+            "--object-path", "/org/gnome/ScreenSaver",
+            "--method", "org.gnome.ScreenSaver.SetActive", "false",
+        ],
+    ]
+    for cmd in comandos:
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0, check=False)
+        except Exception:
+            pass
+
+
 def _escuchar_doble_palmada_nativa(modo_prueba: bool = False, verificar_bloqueo: bool = False) -> str:
-    """
-    Detector híbrido: disparo rápido por cresta + confirmación con Red Neuronal PyTorch (JarvisAudioCNN).
-    Si aún no existe el modelo .pt entrenado, opera normalmente con la lógica DSP clásica.
-    """
     blk_dur = 0.04
-    block_size = int(SAMPLE_RATE * blk_dur)
-    bloqueo_confirmado = pantalla_esta_bloqueada() if verificar_bloqueo else False
-    ring_1s = collections.deque(maxlen=25)  # 25 * 0.04s = 1.00 s para PyTorch
+    block_size = int(SAMPLE_RATE * blk_dur)  # 640 muestras (40 ms)
+    ring_1s = np.zeros(SAMPLE_RATE, dtype=np.float32)
+
+    bloqueo_confirmado = False
+    if verificar_bloqueo:
+        try:
+            bloqueo_confirmado = bool(pantalla_esta_bloqueada())
+        except Exception:
+            bloqueo_confirmado = False
+
+    if modo_prueba:
+        print(f"[Núcleo NN] : {info_nucleo_neuronal()}", flush=True)
 
     with _abrir_stream_mic_seguro(block_size) as stream:
         hist_pico = collections.deque(maxlen=40)
         hist_rms = collections.deque(maxlen=40)
 
-        for _ in range(25):
+        # Calibración rápida de 0.8 s del ruido ambiental actual
+        for _ in range(20):
             datos, _ = stream.read(block_size)
             x = datos.reshape(-1).astype(np.float32)
-            ring_1s.append(x)
+            ring_1s = np.concatenate([ring_1s[len(x):], x])
             hist_pico.append(float(np.max(np.abs(x))))
             hist_rms.append(float(np.sqrt(np.mean(x * x))))
 
         if modo_prueba:
-            dev_info = sd.query_devices(kind="input")
-            print(f"[Dispositivo]: {dev_info['name']}")
-            print(f"[Núcleo NN]  : {info_nucleo_neuronal()}")
-            print(f"[Calibración]: ruido_pico={np.median(hist_pico):.4f} | ruido_rms={np.median(hist_rms):.4f}")
+            print(
+                f"[Calibración]: ruido_pico={float(np.median(hist_pico)):.4f} | "
+                f"ruido_rms={float(np.median(hist_rms)):.4f}",
+                flush=True,
+            )
 
-        tiempos_palmadas = []
+        tiempos_palmadas: list[float] = []
         ultima_deteccion = 0.0
-        ultimo_chequeo_lock = time.monotonic()
-        vu_count = 0
-        vu_pico = 0.0
-        vu_crest = 0.0
+        ultimo_check_lock = time.monotonic()
 
         while True:
             datos, _ = stream.read(block_size)
             x = datos.reshape(-1).astype(np.float32)
-            ring_1s.append(x)
+            ring_1s = np.concatenate([ring_1s[len(x):], x])
+
             pico = float(np.max(np.abs(x)))
             rms = float(np.sqrt(np.mean(x * x)))
             crest = pico / (rms + 1e-6)
             ahora = time.monotonic()
 
-            if verificar_bloqueo and (ahora - ultimo_chequeo_lock) >= 0.5:
-                ultimo_chequeo_lock = ahora
-                esta_lock = pantalla_esta_bloqueada()
-                if esta_lock:
-                    bloqueo_confirmado = True
-                elif not bloqueo_confirmado and BLOQUEAR_AL_ARRANCAR:
-                    ejecutar_seguro(["sudo", "-n", "/usr/bin/loginctl", "lock-sessions"])
-                    ejecutar_seguro([
-                        "gdbus", "call", "--session",
-                        "--dest", "org.gnome.ScreenSaver",
-                        "--object-path", "/org/gnome/ScreenSaver",
-                        "--method", "org.gnome.ScreenSaver.Lock",
-                    ])
-                elif bloqueo_confirmado and not esta_lock:
-                    return "UNLOCKED_MANUAL"
+            # Revisar desbloqueo manual solo cada 1.2 s para no saturar gdbus ni el buffer de audio
+            if verificar_bloqueo and (ahora - ultimo_check_lock) >= 1.2:
+                ultimo_check_lock = ahora
+                try:
+                    bloq = bool(pantalla_esta_bloqueada())
+                    if bloq:
+                        bloqueo_confirmado = True
+                    elif bloqueo_confirmado:
+                        return "UNLOCKED_MANUAL"
+                except Exception:
+                    pass
 
             ruido_pico = float(np.median(hist_pico)) if hist_pico else 0.015
             ruido_rms = float(np.median(hist_rms)) if hist_rms else 0.008
-            umbral_pico = max(0.11, ruido_pico * 3.0)
+            umbral_pico = max(0.095, ruido_pico * 2.8)
+            # Si la palmada viene muy cerca y satura (pico >= 0.55), tolerar factor de cresta menor
+            min_crest = 1.80 if pico >= 0.55 else 2.15
 
             if modo_prueba:
-                if pico > vu_pico:
-                    vu_pico = pico
-                    vu_crest = crest
-                vu_count += 1
-                if vu_count % 5 == 0:
-                    barras = "#" * min(25, int(vu_pico * 35))
-                    print(
-                        f"\r[Mic] pico={vu_pico:.3f} (umb {umbral_pico:.3f}) | crest={vu_crest:.1f} [{barras:<25}]",
-                        end="",
-                        flush=True,
-                    )
-                    vu_pico = 0.0
-                    vu_crest = 0.0
+                barras = "#" * min(24, int(pico * 28))
+                print(
+                    f"\r[Mic] pico={pico:.3f} (umb {umbral_pico:.3f}) | crest={crest:.1f} [{barras:<24}]",
+                    end="",
+                    flush=True,
+                )
 
-            if pico >= umbral_pico and crest >= 2.2 and (ahora - ultima_deteccion) >= 0.15:
-                # Leer 2 bloques más (0.08 s) para incluir la cola completa de la palmada en la ventana neuronal
+            if pico >= umbral_pico and crest >= min_crest and (ahora - ultima_deteccion) >= 0.14:
+                # Capturar 80 ms extra para que la cola del impulso entre centrada a PyTorch AudioCNN
                 for _ in range(2):
                     d_ext, _ = stream.read(block_size)
-                    ring_1s.append(d_ext.reshape(-1).astype(np.float32))
+                    x_ext = d_ext.reshape(-1).astype(np.float32)
+                    ring_1s = np.concatenate([ring_1s[len(x_ext):], x_ext])
 
-                etiqueta_nn = ""
-                es_falso_positivo_nn = False
-                if len(ring_1s) == 25:
-                    res_nn = predecir_ventana_audio(np.concatenate(list(ring_1s)))
-                    if res_nn:
-                        p_clap = res_nn["probs"].get("palmada", 0.0)
-                        etiqueta_nn = f" | PyTorch={res_nn['clase']}({res_nn['confianza']*100:.0f}%, clap={p_clap*100:.0f}%, {res_nn['latencia_ms']}ms)"
-                        if res_nn["clase"] in ("falso_golpe_o_voz", "ruido_ambiente") and res_nn["confianza"] >= 0.72 and p_clap < 0.22:
-                            es_falso_positivo_nn = True
+                # Evaluación neuronal en GPU (normalizando levemente si saturó para mantener forma Log-Mel)
+                win_nn = ring_1s.copy()
+                max_w = float(np.max(np.abs(win_nn)))
+                if max_w > 0.92:
+                    win_nn = win_nn * (0.78 / max_w)
 
-                if es_falso_positivo_nn:
-                    if modo_prueba:
-                        print(f"\n  [Rechazado por PyTorch CNN]{etiqueta_nn}")
+                res_nn = predecir_ventana_audio(win_nn)
+                aceptada = True
+                info_nn = "DSP"
+
+                if res_nn:
+                    probs = res_nn.get("probs", {})
+                    p_clap = float(probs.get("palmada", 0.0))
+                    p_voz = float(probs.get("voz_max_jarvis", 0.0))
+                    p_ruido = float(probs.get("ruido_ambiente", 0.0))
+                    clase_nn = res_nn.get("clase", "?")
+                    lat_nn = res_nn.get("latencia_ms", 0.0)
+                    info_nn = f"PyTorch={clase_nn}(clap={p_clap*100:.0f}%, voz={p_voz*100:.0f}%, {lat_nn:.1f}ms)"
+
+                    # Aceptar si la CNN confirma palmada (>=38%) O si es un transitorio fuerte que NO es voz ni ruido
+                    impulso_claro = (pico >= 0.28 and crest >= 2.25 and p_voz < 0.65 and p_ruido < 0.65)
+                    aceptada = (clase_nn == "palmada") or (p_clap >= 0.38) or impulso_claro
+
+                if not aceptada:
+                    print(f"\n  [Palmada ignorada] pico={pico:.3f} | crest={crest:.1f} | {info_nn}", flush=True)
                     ultima_deteccion = time.monotonic()
                     continue
 
-                ultima_deteccion = ahora
-                tiempos_palmadas = [t for t in tiempos_palmadas if (ahora - t) <= 0.90]
-                tiempos_palmadas.append(ahora)
+                ahora_clap = time.monotonic()
+                ultima_deteccion = ahora_clap
+                tiempos_palmadas = [t for t in tiempos_palmadas if (ahora_clap - t) <= 1.15]
+                tiempos_palmadas.append(ahora_clap)
+                n_clap = len(tiempos_palmadas)
+                print(f"\n  [Palmada #{n_clap}] pico={pico:.3f} | crest={crest:.1f} | {info_nn}", flush=True)
 
-                if modo_prueba:
-                    print(f"\n  [Palmada #{len(tiempos_palmadas)}] pico={pico:.3f} | crest={crest:.1f}{etiqueta_nn}")
-
-                if len(tiempos_palmadas) >= 2:
+                if n_clap >= 2:
                     gap = tiempos_palmadas[-1] - tiempos_palmadas[-2]
-                    if 0.15 <= gap <= 0.90:
-                        stream.read(int(SAMPLE_RATE * 0.08))
-                        post, _ = stream.read(int(SAMPLE_RATE * 0.14))
-                        rms_post = float(np.sqrt(np.mean(np.square(post))))
-                        if rms_post < max(0.10, ruido_rms * 4.5):
-                            if modo_prueba:
-                                print(f"\n>>> [OK] ¡DOBLE PALMADA CONFIRMADA POR PYTORCH! (intervalo={gap:.2f}s) <<<\n")
-                            else:
-                                print(f"[J.A.R.V.I.S.] ¡Doble palmada confirmada! (gap={gap:.2f}s){etiqueta_nn}")
+                    if 0.14 <= gap <= 1.15:
+                        # Dejar morir el eco de palmadas fuertes (120 ms) y verificar que no sea charla continua
+                        for _ in range(3):
+                            d_e, _ = stream.read(block_size)
+                            x_e = d_e.reshape(-1).astype(np.float32)
+                            ring_1s = np.concatenate([ring_1s[len(x_e):], x_e])
+
+                        post_chunks = []
+                        for _ in range(3):
+                            d_p, _ = stream.read(block_size)
+                            x_p = d_p.reshape(-1).astype(np.float32)
+                            ring_1s = np.concatenate([ring_1s[len(x_p):], x_p])
+                            post_chunks.append(x_p)
+                        rms_post = float(np.sqrt(np.mean(np.square(np.concatenate(post_chunks)))))
+
+                        if rms_post < max(0.16, ruido_rms * 6.0):
+                            print(f"\n>>> [OK] ¡DOBLE PALMADA CONFIRMADA! (intervalo={gap:.2f}s | post={rms_post:.3f}) <<<", flush=True)
                             return "CLAP"
-                        else:
-                            if modo_prueba:
-                                print(f"  [Descartado por sonido continuo posterior: rms={rms_post:.3f}]")
-                            tiempos_palmadas.clear()
+                        print(f"\n  [Doble palmada descartada por audio posterior] rms_post={rms_post:.3f}", flush=True)
+                        tiempos_palmadas.clear()
             elif pico < umbral_pico * 0.7:
                 hist_pico.append(pico)
                 hist_rms.append(rms)
+
 
 
 
@@ -2713,6 +2748,7 @@ def iniciar_escucha_palmadas() -> None:
             print("[J.A.R.V.I.S.] Esperando 2 palmadas...", flush=True)
             resultado = _escuchar_doble_palmada_nativa(modo_prueba=False, verificar_bloqueo=True)
             if resultado == "CLAP":
+                _desbloquear_sesion_infalible()
                 ejecutar_protocolo_inicio()
                 bucle_comandos_voz_post_inicio()
                 return

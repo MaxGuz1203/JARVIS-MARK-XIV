@@ -32,7 +32,7 @@ fi
 
 # Asegurar micrófono y bocinas activos sin silencio
 wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0 2>/dev/null || true
-wpctl set-volume @DEFAULT_AUDIO_SOURCE@ 1.0 2>/dev/null || true
+wpctl set-volume @DEFAULT_AUDIO_SOURCE@ 0.12 2>/dev/null || true
 wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null || true
 
 cd "$HOME/jarvis" || exit 1
