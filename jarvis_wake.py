@@ -2116,6 +2116,35 @@ def iniciar_centinela_proactivo() -> None:
     threading.Thread(target=_centinela, daemon=True).start()
 
 
+def _reinicializar_portaudio() -> None:
+    try:
+        sd._terminate()
+        time.sleep(0.35)
+        sd._initialize()
+    except Exception:
+        pass
+
+
+def _abrir_stream_mic_seguro(block_size: int):
+    ultimo_err = None
+    for _ in range(2):
+        for dev in (None, "pipewire", "pulse", "default"):
+            try:
+                kwargs = {
+                    "samplerate": SAMPLE_RATE,
+                    "channels": 1,
+                    "dtype": "float32",
+                    "blocksize": block_size,
+                }
+                if dev is not None:
+                    kwargs["device"] = dev
+                return sd.InputStream(**kwargs)
+            except Exception as e:
+                ultimo_err = e
+        _reinicializar_portaudio()
+    raise ultimo_err if ultimo_err else RuntimeError("No se pudo abrir el micrófono en PipeWire/PortAudio")
+
+
 def grabar_frase_wav(duracion_max: float = 9.0, espera_inicial_max: float = 3.5) -> bytes | None:
     dur_blk = 0.05
     block_size = int(SAMPLE_RATE * dur_blk)
@@ -2130,7 +2159,7 @@ def grabar_frase_wav(duracion_max: float = 9.0, espera_inicial_max: float = 3.5)
     historial_base = collections.deque(maxlen=16)
     pico_habla = 0.0
 
-    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=block_size) as stream:
+    with _abrir_stream_mic_seguro(block_size) as stream:
         for i in range(bloques_espera + bloques_habla_max):
             datos, _ = stream.read(block_size)
             arr = datos.reshape(-1).astype(np.float32)
@@ -2543,7 +2572,7 @@ def _escuchar_doble_palmada_nativa(modo_prueba: bool = False, verificar_bloqueo:
     bloqueo_confirmado = pantalla_esta_bloqueada() if verificar_bloqueo else False
     ring_1s = collections.deque(maxlen=25)  # 25 * 0.04s = 1.00 s para PyTorch
 
-    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=block_size) as stream:
+    with _abrir_stream_mic_seguro(block_size) as stream:
         hist_pico = collections.deque(maxlen=40)
         hist_rms = collections.deque(maxlen=40)
 
@@ -2664,24 +2693,40 @@ def _escuchar_doble_palmada_nativa(modo_prueba: bool = False, verificar_bloqueo:
 
 def iniciar_escucha_palmadas() -> None:
     if BLOQUEAR_AL_ARRANCAR:
-        asegurar_pantalla_bloqueada_al_inicio()
+        try:
+            asegurar_pantalla_bloqueada_al_inicio()
+        except Exception as e:
+            print(f"[J.A.R.V.I.S.] Aviso al bloquear pantalla inicial: {e}", flush=True)
 
-    lanzar_hud_holografico(animacion="NORMAL", fullscreen=False)
+    try:
+        lanzar_hud_holografico(animacion="NORMAL", fullscreen=False)
+    except Exception as e:
+        print(f"[J.A.R.V.I.S.] Aviso al lanzar HUD inicial: {e}", flush=True)
+
+    try:
+        calentar_gpu_audio()
+    except Exception:
+        pass
 
     while True:
         try:
-            print("[J.A.R.V.I.S.] Esperando 2 palmadas...")
+            print("[J.A.R.V.I.S.] Esperando 2 palmadas...", flush=True)
             resultado = _escuchar_doble_palmada_nativa(modo_prueba=False, verificar_bloqueo=True)
             if resultado == "CLAP":
                 ejecutar_protocolo_inicio()
                 bucle_comandos_voz_post_inicio()
                 return
             if resultado == "UNLOCKED_MANUAL":
-                print("[J.A.R.V.I.S.] Desbloqueo manual detectado. Activando centinela y HUD.")
+                print("[J.A.R.V.I.S.] Desbloqueo manual detectado. Activando centinela y HUD.", flush=True)
                 bucle_comandos_voz_post_inicio()
                 return
-        except Exception:
-            time.sleep(2.0)
+        except Exception as e:
+            import traceback
+            print(f"[J.A.R.V.I.S.] Error en micrófono ({e}); reinicializando PortAudio...", flush=True)
+            traceback.print_exc()
+            _reinicializar_portaudio()
+            time.sleep(1.5)
+
 
 
 def probar_detector_palmadas() -> None:
