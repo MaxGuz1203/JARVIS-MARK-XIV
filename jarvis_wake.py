@@ -2145,69 +2145,165 @@ def _abrir_stream_mic_seguro(block_size: int):
     raise ultimo_err if ultimo_err else RuntimeError("No se pudo abrir el micrófono en PipeWire/PortAudio")
 
 
-def grabar_frase_wav(duracion_max: float = 9.0, espera_inicial_max: float = 3.5) -> bytes | None:
-    dur_blk = 0.05
-    block_size = int(SAMPLE_RATE * dur_blk)
-    bloques_espera = max(1, int(espera_inicial_max / dur_blk))
-    bloques_habla_max = max(1, int(duracion_max / dur_blk))
+def _spotify_activo_ahora_rapido() -> bool:
+    try:
+        out = subprocess.run(
+            ["playerctl", "--player=spotify", "status"],
+            capture_output=True,
+            text=True,
+            timeout=0.35,
+        ).stdout.strip().lower()
+        return out == "playing"
+    except Exception:
+        return False
 
-    pre_roll = collections.deque(maxlen=10)
-    frames = []
-    hablando = False
-    bloques_hablados = 0
-    silencio_consecutivo = 0
-    historial_base = collections.deque(maxlen=16)
-    pico_habla = 0.0
 
-    with _abrir_stream_mic_seguro(block_size) as stream:
-        for i in range(bloques_espera + bloques_habla_max):
+def _rms_banda_vocal(x_blk: np.ndarray, filtrar_musica: bool = False) -> float:
+    """Mide RMS sin DC en banda completa (en silencio) o con pre-énfasis suave 0.60 (con música)."""
+    x_dc = x_blk - float(np.mean(x_blk))
+    if not filtrar_musica or len(x_dc) < 2:
+        return float(np.sqrt(np.mean(x_dc * x_dc)))
+    hp = x_dc[1:] - 0.60 * x_dc[:-1]
+    return float(np.sqrt(np.mean(hp * hp)))
+
+
+def grabar_frase_wav(
+    duracion_max: float = 6.0,
+    espera_inicial_max: float = 4.0,
+    silencio_fin: float = 0.58,
+    pre_roll: float = 0.55,
+    **kwargs,
+) -> bytes | None:
+    """Captura voz en silencio (mic 0.12) y con Spotify activo, usando VAD adaptativo y AGC digital."""
+    import io as _io
+    import wave as _wave
+
+    if "espera_silencio" in kwargs:
+        silencio_fin = float(kwargs["espera_silencio"])
+    debug_vad = bool(kwargs.get("debug", False))
+
+    blk_dur = 0.04
+    block_size = int(SAMPLE_RATE * blk_dur)  # 640 muestras (40 ms)
+    n_pre = max(6, int(round(pre_roll / blk_dur)))
+    bloques_fin_obj = max(8, int(round(silencio_fin / blk_dur)))
+    mus_activa = _spotify_activo_ahora_rapido()
+    max_dur_ef = min(float(duracion_max), 4.8) if mus_activa else float(duracion_max)
+
+    pre_buf = collections.deque(maxlen=n_pre)
+    hist_niv = collections.deque(maxlen=30)
+
+    abrir_stream = globals().get("_abrir_stream_mic_seguro")
+    ctx = (
+        abrir_stream(block_size)
+        if callable(abrir_stream)
+        else sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=block_size)
+    )
+
+    frames: list[np.ndarray] = []
+    grabando = False
+    bloques_sobre_umb = 0
+    bloques_bajos = 0
+    bloques_grabados = 0
+    max_niv_visto = 0.0
+    max_pico_visto = 0.0
+    ultimo_umb = 0.0
+    t_inicio_espera = time.monotonic()
+    t_inicio_grab = 0.0
+
+    with ctx as stream:
+        # Calibración breve (0.16 s) sin contaminar el piso si el usuario empieza a hablar al instante
+        for _ in range(4):
             datos, _ = stream.read(block_size)
-            arr = datos.reshape(-1).astype(np.float32)
-            rms = float(np.sqrt(np.mean(arr * arr)))
+            x = datos.reshape(-1).astype(np.float32)
+            pre_buf.append(x)
+            niv = _rms_banda_vocal(x, filtrar_musica=mus_activa)
+            if mus_activa or niv < 0.0045:
+                hist_niv.append(niv)
+        if not hist_niv:
+            hist_niv.append(0.0008)
 
-            if not hablando:
-                pre_roll.append(arr.copy())
-                historial_base.append(rms)
-                if i >= bloques_espera:
-                    break
+        while True:
+            datos, _ = stream.read(block_size)
+            x = datos.reshape(-1).astype(np.float32)
+            niv = _rms_banda_vocal(x, filtrar_musica=mus_activa)
+            pico_blk = float(np.max(np.abs(x - float(np.mean(x)))))
+            if niv > max_niv_visto:
+                max_niv_visto = niv
+            if pico_blk > max_pico_visto:
+                max_pico_visto = pico_blk
+
+            ahora = time.monotonic()
+            piso = float(np.percentile(hist_niv, 25)) if hist_niv else 0.0008
+
+            if mus_activa and piso >= 0.004:
+                umb_ini = max(0.0022, piso * 1.30)
+                umb_fin = max(0.0015, piso * 1.15)
+                req_consec = 3
             else:
-                frames.append(arr.copy())
-                bloques_hablados += 1
-                if rms > pico_habla:
-                    pico_habla = rms
+                umb_ini = max(0.0012, piso * 2.15)
+                umb_fin = max(0.0009, piso * 1.55)
+                req_consec = 2
+            ultimo_umb = umb_ini
 
-            base = float(np.median(historial_base)) if historial_base else 0.008
-            umbral_inicio = max(0.013, base * 1.50)
-            umbral_fin = max(umbral_inicio * 0.78, base * 1.22, pico_habla * 0.28)
-
-            if not hablando:
-                if rms >= umbral_inicio and len(historial_base) >= 3:
-                    if not esta_en_modo_silencio():
-                        escribir_estado_hud("ESCUCHANDO", "Escuchando...")
-                    frames.extend(pre_roll)
-                    hablando = True
-                    pico_habla = rms
-                    silencio_consecutivo = 0
-            else:
-                if rms >= umbral_fin:
-                    silencio_consecutivo = 0
+            if not grabando:
+                pre_buf.append(x)
+                disparo = (niv >= umb_ini) or (not mus_activa and pico_blk >= max(0.0055, umb_ini * 3.8))
+                if disparo:
+                    bloques_sobre_umb += 1
+                    if bloques_sobre_umb >= req_consec:
+                        grabando = True
+                        t_inicio_grab = ahora
+                        frames.extend(list(pre_buf))
+                        bloques_grabados = req_consec
+                        bloques_bajos = 0
                 else:
-                    silencio_consecutivo += 1
-                    # Cierra en 0.45 s tras terminar de hablar (antes 1.12 s)
-                    if bloques_hablados >= 6 and silencio_consecutivo >= 9:
-                        break
+                    bloques_sobre_umb = 0
+                    hist_niv.append(niv)
+                    if (ahora - t_inicio_espera) >= float(espera_inicial_max):
+                        if debug_vad:
+                            print(f"[VAD DEBUG] piso={piso:.5f} | umb_ini={ultimo_umb:.5f} | max_rms={max_niv_visto:.5f} | max_pico={max_pico_visto:.5f}")
+                        return None
+            else:
+                frames.append(x)
+                bloques_grabados += 1
+                if niv < umb_fin:
+                    bloques_bajos += 1
+                else:
+                    bloques_bajos = 0
 
-    if not hablando or len(frames) < 5:
+                dur_actual = ahora - t_inicio_grab
+                if (bloques_grabados >= 9 and bloques_bajos >= bloques_fin_obj) or dur_actual >= max_dur_ef:
+                    break
+
+    if debug_vad:
+        print(f"[VAD DEBUG] CAPTURADO | umb_ini={ultimo_umb:.5f} | max_rms={max_niv_visto:.5f} | max_pico={max_pico_visto:.5f}")
+
+    if not frames:
         return None
 
-    audio_int16 = np.clip(np.concatenate(frames, axis=0) * 32767, -32768, 32767).astype(np.int16)
-    buffer_wav = io.BytesIO()
-    with wave.open(buffer_wav, "wb") as wf:
+    audio = np.concatenate(frames).astype(np.float32)
+    audio = audio - float(np.mean(audio))
+    pico = float(np.max(np.abs(audio)))
+    if pico < 0.0015:
+        return None
+
+    # Ganancia digital limpia (AGC): lleva la voz de mic 0.12 a ~0.82 sin tocar la ganancia de hardware
+    if pico < 0.72:
+        ganancia = min(35.0, 0.82 / pico)
+        audio = np.clip(audio * ganancia, -0.98, 0.98)
+    elif pico > 0.96:
+        audio = np.clip(audio * (0.88 / pico), -0.98, 0.98)
+
+    pcm16 = np.clip(audio * 32767.0, -32768, 32767).astype(np.int16)
+    buf = _io.BytesIO()
+    with _wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(SAMPLE_RATE)
-        wf.writeframes(audio_int16.tobytes())
-    return buffer_wav.getvalue()
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
 
 
 

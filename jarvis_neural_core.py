@@ -329,3 +329,70 @@ def info_nucleo_neuronal() -> str:
         n_params = sum(p.numel() for p in _MOTOR_AUDIO.modelo.parameters())
         return f"PyTorch AudioCNN ACTIVA en {dev} ({n_params:,} parámetros | ValAcc: {_MOTOR_AUDIO.val_acc*100:.1f}%)"
     return f"PyTorch listo en {dev} (sin pesos entrenados aún; ejecuta entrenar_jarvis_nn.py)"
+
+
+# === PARCHE COMPUERTA SPOTIFY-SAFE ===
+def _spotify_reproduciendo_para_compuerta() -> bool:
+    import subprocess as _sp
+    try:
+        out = _sp.run(
+            ["playerctl", "--player=spotify", "status"],
+            capture_output=True,
+            text=True,
+            timeout=0.35,
+        ).stdout.strip().lower()
+        return out == "playing"
+    except Exception:
+        return False
+
+
+def _instalar_guardia_spotify_compuerta() -> None:
+    import inspect as _insp
+
+    g = globals()
+    for nombre, obj in list(g.items()):
+        if not callable(obj) or nombre.startswith("_") or nombre == "predecir_ventana_audio":
+            continue
+        try:
+            params = list(_insp.signature(obj).parameters.keys())
+        except Exception:
+            continue
+        if not params or ("wav" not in params[0].lower() and "audio" not in nombre.lower()):
+            continue
+        if getattr(obj, "_spotify_safe_wrapped", False):
+            continue
+
+        def _crear_wrapper(fn_orig):
+            def _envuelto(*args, **kwargs):
+                res = fn_orig(*args, **kwargs)
+                if not isinstance(res, dict):
+                    return res
+                claves_pass = [k for k in ("pasar_stt", "pasa_stt", "permitir_stt", "debe_pasar", "pasar") if k in res]
+                claves_drop = [k for k in ("descartar", "descartado") if k in res]
+                if not claves_pass and not claves_drop:
+                    return res
+
+                mus = _spotify_reproduciendo_para_compuerta()
+                clap_p = float(res.get("clap", res.get("p_clap", 0.0)))
+                ruido_p = float(res.get("ruido", res.get("p_ruido", 0.0)))
+                voz_p = float(res.get("voz_max", res.get("p_voz", 0.0)))
+                dur_s = float(res.get("duracion_s", res.get("duracion", 0.0)))
+
+                # Con Spotify activo, dejar pasar siempre a STT + Biometría (que sí maneja Efecto Lombard).
+                # En silencio, mantener bloqueo de palmadas sueltas (>=65%) y ruido puro (>=85%),
+                # pero permitir pasar frases de voz limpias (>=0.9s).
+                forzar_paso = mus or (voz_p >= 0.12) or (dur_s >= 0.90 and clap_p < 0.65 and ruido_p < 0.85)
+                if forzar_paso:
+                    for k in claves_pass:
+                        res[k] = True
+                    for k in claves_drop:
+                        res[k] = False
+                return res
+
+            _envuelto._spotify_safe_wrapped = True
+            return _envuelto
+
+        g[nombre] = _crear_wrapper(obj)
+
+
+_instalar_guardia_spotify_compuerta()
