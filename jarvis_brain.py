@@ -1037,3 +1037,74 @@ if not getattr(OrquestadorJarvis, "_intent_net_activada", False):
 
     OrquestadorJarvis.procesar_instruccion = _procesar_instruccion_con_intent_net
     OrquestadorJarvis._intent_net_activada = True
+
+
+# =====================================================================
+# CONTROL DE VENTANA HOLOGRÁFICA UNIVERSAL (MINI / DÚO / CERRAR / ABRIR)
+# =====================================================================
+def _manejar_orden_ventana_hud(texto_usuario: str) -> str | None:
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    t = str(texto_usuario or "").lower()
+    ipc = Path("/tmp/jarvis_hud_state.json")
+    flag_cerrado = Path("/tmp/jarvis_hud_closed_by_user")
+    hud_script = Path.home() / "jarvis/jarvis_hud.py"
+
+    def _enviar_modo_hud(modo: str):
+        flag_cerrado.unlink(missing_ok=True)
+        data = {}
+        try:
+            if ipc.exists():
+                data = json.loads(ipc.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        data["forzar_modo"] = modo
+        ipc.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        # Si estaba cerrado, relanzarlo en el modo pedido
+        out_pg = subprocess.run(["pgrep", "-f", "jarvis_hud.py"], capture_output=True, text=True).stdout.strip()
+        if not out_pg:
+            subprocess.Popen([sys.executable, str(hud_script), f"--{modo}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    if any(k in t for k in ("muestra a julieta", "abre a julieta", "ventana de julieta", "recupera a julieta")):
+        subprocess.Popen([sys.executable, str(Path.home() / "jarvis/hud_control.py"), "julieta", "show"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "Desplegando nuevamente la ventana holográfica de Julieta, señor."
+
+    if any(k in t for k in ("muestra los dos", "muestra a ambos", "abre ambos hud")):
+        subprocess.Popen([sys.executable, str(Path.home() / "jarvis/hud_control.py"), "duo", "on"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "Desplegando a ambos agentes en modo dúo sincronizado, señor."
+
+    if any(k in t for k in ("cierra tu ventana", "quita tu ventana", "oculta tu ventana", "cierra el hud")):
+        _enviar_modo_hud("ocultar")
+        return "Ventana holográfica ocultada, señor. Puede recuperarla desde la barra superior o pidiéndomelo."
+
+    if any(k in t for k in ("muestra tu ventana", "abre tu ventana", "abre el hud", "muestra el hud")):
+        _enviar_modo_hud("normal")
+        return "Desplegando interfaz holográfica nuevamente, señor."
+
+    if any(k in t for k in ("modo mini", "hazte mini", "ventana mini", "minimiza tu ventana")):
+        _enviar_modo_hud("mini")
+        return "Interfaz holográfica compactada a modo mini."
+
+    if any(k in t for k in ("modo duo", "modo dúo", "activa duo", "activa dúo")):
+        from jarvis_hud_base import establecer_estado_duo_global
+        establecer_estado_duo_global(True, iniciado_por="jarvis")
+        _enviar_modo_hud("normal")
+        return "Modo Dúo activado. Ventanas alineadas con el ecosistema multi-agente."
+
+    return None
+
+
+if not getattr(OrquestadorJarvis, "_hud_universal_hook", False):
+    _prev_proc_hud = OrquestadorJarvis.procesar_instruccion
+
+    def _procesar_con_hud_universal(self, texto_usuario: str, *args, **kwargs):
+        resp_hud = _manejar_orden_ventana_hud(texto_usuario)
+        if resp_hud is not None:
+            return resp_hud, True
+        return _prev_proc_hud(self, texto_usuario, *args, **kwargs)
+
+    OrquestadorJarvis.procesar_instruccion = _procesar_con_hud_universal
+    OrquestadorJarvis._hud_universal_hook = True

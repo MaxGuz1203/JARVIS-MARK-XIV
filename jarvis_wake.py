@@ -1024,7 +1024,7 @@ def guardar_captura_en_imagenes() -> str:
     return f"He capturado su pantalla y guardado el archivo {nombre} en su carpeta de Imágenes, señor."
 
 
-def lanzar_hud_holografico(animacion: str = "NORMAL", fullscreen: bool = False) -> None:
+def lanzar_hud_holografico(animacion: str = "NORMAL", fullscreen: bool = False, forzar_reapertura: bool = False) -> None:
     hud_activo = any("jarvis_hud.py" in " ".join(p.info.get("cmdline") or []) for p in psutil.process_iter(["cmdline"]))
     escribir_estado_hud("EN LÍNEA", "Materializando holograma...", visible=True, animacion=animacion, fullscreen=fullscreen, efecto_transicion="ENTRADA")
     if not hud_activo:
@@ -2253,7 +2253,7 @@ def bucle_comandos_voz_post_inicio() -> None:
         "demostración", "demostracion", "demuestra", "investiga",
         "apaga la laptop", "apaga el sistema", "cierra todas", "cierra todo",
         "pizarra limpia", "acomoda", "protocolo", "fiesta en casa", "bitácora", "bitacora",
-        "modo sigilo", "correo", "gmail", "classroom", "recuerda", "memoria", "pantalla completa",
+        "modo sigilo", "correo", "gmail", "classroom", "recuerda", "memoria", "pantalla completa", "modo mini", "hazte mini", "modo duo", "modo dúo", "cierra tu ventana", "quita tu ventana", "muestra tu ventana", "muestra a julieta", "ventana de julieta", "muestra los dos", "abre el hud", "abre tu ventana",
         "ventanas completas", "maximiza", "soren", "alessa", "modo silencio", "no me molestes",
         "despierta", "ahorro de batería", "ahorro de bateria", "ya entregué", "ya entregue",
         "clipea", "saca un clip", "graba mi pantalla", "detén la grabación", "deten la grabacion",
@@ -2326,6 +2326,24 @@ def bucle_comandos_voz_post_inicio() -> None:
             dijo_jarvis_txt = any(j in texto for j in ("jarvis", "yarvis", "charvis", "harvis", "yarbis"))
             dijo_jarvis = dijo_jarvis_txt or (cnn_voz_max and cnn_conf_voz >= 0.88 and len(texto.split()) <= 3)
 
+            # [STARK_BUS_WAKE_PATCH] Ceder palabra a JULIETA y respetar turno de audio
+            try:
+                import sys as _sb_sys
+                from pathlib import Path as _sb_Path
+                if str(_sb_Path.home()) not in _sb_sys.path:
+                    _sb_sys.path.insert(0, str(_sb_Path.home()))
+                from stark_core.stark_bus import get_state as _sb_get_state
+                if _sb_get_state().get('active_speaker') == 'JULIETA':
+                    continue
+            except Exception:
+                pass
+            _t_bus = (texto or '').lower()
+            if 'julieta' in _t_bus:
+                _pu = _t_bus.find('julieta')
+                _pj = _t_bus.find('jarvis')
+                _es_global = any(k in _t_bus for k in ('modo dúo', 'modo duo', 'activen los dos', 'despierten los dos', 'protocolo silencio'))
+                if (not _es_global) and (_pj == -1 or _pu < _pj):
+                    continue
             if esta_en_modo_silencio():
                 if any(w in texto for w in palabras_despertar_silencio) and dijo_jarvis and es_max:
                     resp = establecer_modo_silencio_suma(False)
