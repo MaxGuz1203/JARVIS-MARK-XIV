@@ -161,20 +161,25 @@ def listar_agentes_activos() -> list[dict]:
     return activos
 
 
-def _crear_icono_bandeja(color_hex: str) -> QIcon:
+def _crear_icono_bandeja(color_hex: str, color_acento_hex: str = "#FFB830") -> QIcon:
     pix = QPixmap(32, 32)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing, True)
     c = QColor(color_hex)
-    p.setPen(QPen(c, 2.5))
-    p.setBrush(QColor(7, 19, 30, 235))
+    c_acc = QColor(color_acento_hex)
+    p.setPen(QPen(c, 2.4))
+    p.setBrush(QColor(5, 15, 30, 240))
     p.drawEllipse(3, 3, 26, 26)
+    p.setPen(QPen(c_acc, 1.5))
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(8, 8, 16, 16)
     p.setPen(Qt.NoPen)
     p.setBrush(c)
-    p.drawEllipse(10, 10, 12, 12)
+    p.drawEllipse(12, 12, 8, 8)
     p.end()
     return QIcon(pix)
+
 
 
 class UniversalHolographicHUD(QWidget):
@@ -209,6 +214,8 @@ class UniversalHolographicHUD(QWidget):
 
         self.angulo = 0.0
         self.pulso = 0.0
+        self.fase_3d = 0.0
+        self._init_geometria_orbe_3d()
         self.drag_pos: QPoint | None = None
         self.pos_antes_fullscreen: QPoint | None = None
         self.zonas_botones: dict[str, QRectF] = {}
@@ -241,7 +248,7 @@ class UniversalHolographicHUD(QWidget):
     def _configurar_icono_bandeja(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        self.tray = QSystemTrayIcon(_crear_icono_bandeja(self.cfg.color_primario), self)
+        self.tray = QSystemTrayIcon(_crear_icono_bandeja(self.cfg.color_primario, self.cfg.color_acento), self)
         self.tray.setToolTip(f"{self.cfg.nombre} — Clic para mostrar/ocultar")
 
         menu = QMenu()
@@ -627,6 +634,7 @@ class UniversalHolographicHUD(QWidget):
             vel = 5.4
         self.angulo = (self.angulo + vel) % 360.0
         self.pulso = (self.pulso + 0.08) % (2.0 * math.pi)
+        self.fase_3d += vel * 0.015
         self.update()
 
     def _paleta_activa(self) -> tuple[QColor, QColor, QColor]:
@@ -638,12 +646,315 @@ class UniversalHolographicHUD(QWidget):
         if self.estado_agente == "ALERTA":
             return QColor("#FF3B5C"), QColor("#FF8C42"), c_acc
         if self.estado_agente == "ESCUCHANDO":
-            return QColor("#00E5FF"), QColor("#00F59B"), c_acc
+            return QColor("#33EEFF"), QColor("#80F4FF"), QColor("#FFD15C")
         if self.estado_agente == "PROCESANDO":
             return QColor("#FFC845"), QColor("#00D4FF"), c_pri
+        if self.estado_agente == "HABLANDO":
+            return QColor("#00E5FF"), QColor("#FFD15C"), c_acc
         return c_pri, c_sec, c_acc
 
+
+    def _init_geometria_orbe_3d(self) -> None:
+        """Precalcula la esfera neuronal 3D (Fibonacci + sinapsis + filamentos + anillos) para 30 FPS fluidos."""
+        import random as _rnd
+
+        rng = _rnd.Random(2008)  # Semilla determinista (Iron Man 2008)
+        nodos = []
+        n_pts = 76
+        phi_oro = math.pi * (3.0 - math.sqrt(5.0))
+        for i in range(n_pts):
+            y = 1.0 - (i / float(n_pts - 1)) * 2.0
+            r_xy = math.sqrt(max(0.0, 1.0 - y * y))
+            theta = phi_oro * i
+            # Ligera variación radial para volumen orgánico tipo matriz neuronal de Avengers
+            r_jit = 0.88 + 0.14 * rng.random()
+            x = math.cos(theta) * r_xy * r_jit
+            z = math.sin(theta) * r_xy * r_jit
+            y_j = y * r_jit
+            es_dorado = (i % 5 == 0) or (rng.random() < 0.20)
+            tam = 1.35 if es_dorado else (0.9 + 0.45 * rng.random())
+            nodos.append((x, y_j, z, es_dorado, tam))
+
+        aristas = []
+        grado = [0] * n_pts
+        for i in range(n_pts):
+            xi, yi, zi, gi, _ = nodos[i]
+            vecinos = []
+            for j in range(i + 1, n_pts):
+                xj, yj, zj, gj, _ = nodos[j]
+                d = math.sqrt((xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2)
+                if 0.20 <= d <= 0.56:
+                    vecinos.append((d, j, gi or gj))
+            vecinos.sort(key=lambda t: t[0])
+            for _, j, es_gold in vecinos[:3]:
+                if grado[i] < 4 and grado[j] < 4:
+                    aristas.append((i, j, es_gold))
+                    grado[i] += 1
+                    grado[j] += 1
+
+        # Filamentos radiales exteriores tipo circuito holográfico (estética Avengers)
+        rayos = []
+        for idx_r in range(0, n_pts, 3):
+            x, y, z, es_g, _ = nodos[idx_r]
+            norm = math.sqrt(x * x + y * y + z * z) + 1e-6
+            ux, uy, uz = x / norm, y / norm, z / norm
+            r_out = 1.08 + 0.10 * rng.random()
+            rayos.append((ux * 0.90, uy * 0.90, uz * 0.90, ux * r_out, uy * r_out, uz * r_out, es_g))
+
+        # 3 anillos giroscópicos 3D con inclinaciones independientes
+        anillos_3d = [
+            # (radio_rel, tilt_x, tilt_z, vel_mult, es_dorado, n_seg)
+            (0.96, 0.52, 0.35, 1.00, False, 32),
+            (0.82, -0.78, 0.62, -1.35, True, 28),
+            (0.66, 1.12, -0.48, 1.75, False, 24),
+        ]
+
+        self._orbe_nodos = nodos
+        self._orbe_aristas = aristas
+        self._orbe_rayos = rayos
+        self._orbe_anillos_3d = anillos_3d
+
+    @staticmethod
+    def _rgba(col: QColor, alpha: int) -> QColor:
+        return QColor(col.red(), col.green(), col.blue(), max(0, min(255, int(alpha))))
+
+    def _rotar_proyectar_3d(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        cy_a: float,
+        sy_a: float,
+        cx_a: float,
+        sx_a: float,
+        cz_a: float,
+        sz_a: float,
+        cx: float,
+        cy: float,
+        r_esfera: float,
+    ) -> tuple[float, float, float, float]:
+        # Rotación 3D Y -> X -> Z
+        x1 = x * cy_a + z * sy_a
+        z1 = -x * sy_a + z * cy_a
+        y2 = y * cx_a - z1 * sx_a
+        z2 = y * sx_a + z1 * cx_a
+        x3 = x1 * cz_a - y2 * sz_a
+        y3 = x1 * sz_a + y2 * cz_a
+        cam_d = 3.15
+        persp = cam_d / (cam_d - z2)
+        return cx + x3 * r_esfera * persp, cy + y3 * r_esfera * persp, z2, persp
+
+    def _dibujar_orbe_3d(self, p: QPainter, cx: float, cy: float, radio: float) -> None:
+        """Renderiza el Orbe Holográfico 3D de J.A.R.V.I.S. (Azul Stark + Dorado + Profundidad 3D)."""
+        if not hasattr(self, "_orbe_nodos"):
+            self._init_geometria_orbe_3d()
+
+        c_pri, c_sec, c_acc = self._paleta_activa()
+        c_deep = QColor("#0058B8") if not self.silenciado else QColor("#7A1628")
+        c_ice = QColor("#E6FCFF") if not self.silenciado else QColor("#FFD6DE")
+        pulso_n = 0.5 + 0.5 * math.sin(self.pulso)
+        fase = float(getattr(self, "fase_3d", self.angulo * 0.02))
+
+        es_full = radio >= 65.0
+        es_mini = radio < 26.0
+        r_esfera = radio * (0.72 if es_full else 0.74)
+
+        # ---- CAPA 0: HALO VOLUMÉTRICO AZUL PROFUNDO ----
+        grad_halo = QRadialGradient(cx, cy, radio * 1.18)
+        grad_halo.setColorAt(0.0, self._rgba(c_pri, int(95 + 45 * pulso_n)))
+        grad_halo.setColorAt(0.45, self._rgba(c_deep, int(60 + 25 * pulso_n)))
+        grad_halo.setColorAt(0.80, self._rgba(c_pri, 22))
+        grad_halo.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(grad_halo))
+        p.drawEllipse(QPointF(cx, cy), radio * 1.18, radio * 1.18)
+
+        # ---- CAPA 1: BISEL EXTERIOR DE PRECISIÓN (ESTILO IRON MAN) ----
+        r_ext = radio * 0.96
+        rect_ext = QRectF(cx - r_ext, cy - r_ext, r_ext * 2.0, r_ext * 2.0)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(self._rgba(c_pri, 215), max(1.6, radio * 0.042), Qt.SolidLine, Qt.FlatCap))
+        for k in range(3):
+            ini_a = int((self.angulo * 0.55 + k * 120 + 8) * 16)
+            p.drawArc(rect_ext, ini_a, 86 * 16)
+
+        # Anillo técnico interior con arco telemétrico dorado en el flanco
+        r_mid = radio * 0.87
+        rect_mid = QRectF(cx - r_mid, cy - r_mid, r_mid * 2.0, r_mid * 2.0)
+        p.setPen(QPen(self._rgba(c_sec, 130), max(1.0, radio * 0.020), Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(rect_mid, int((-self.angulo * 0.75 + 25) * 16), 210 * 16)
+        p.setPen(QPen(self._rgba(c_acc, 235), max(1.6, radio * 0.036), Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(rect_mid, int((self.angulo * 0.45 + 145) * 16), 72 * 16)
+
+        # Marcas de graduación radiales (ticks finos Iron Man)
+        if not es_mini:
+            n_ticks = 60 if es_full else 32
+            r_t1 = radio * 0.89
+            r_t2 = radio * 0.945
+            ang_base = math.radians(self.angulo * 0.35)
+            for t_i in range(n_ticks):
+                th = ang_base + (2.0 * math.pi * t_i) / float(n_ticks)
+                es_mayor = (t_i % 5 == 0)
+                col_t = self._rgba(c_acc, 215) if (es_mayor and (t_i % 15 == 0)) else self._rgba(c_sec, 145 if es_mayor else 70)
+                p.setPen(QPen(col_t, 1.2 if es_mayor else 0.7))
+                r_in_t = r_t1 - (radio * 0.025 if es_mayor else 0.0)
+                p.drawLine(
+                    QPointF(cx + math.cos(th) * r_in_t, cy + math.sin(th) * r_in_t),
+                    QPointF(cx + math.cos(th) * r_t2, cy + math.sin(th) * r_t2),
+                )
+
+        # ---- PREPARAR PROYECCIÓN 3D DE NODOS ----
+        ay = fase
+        ax = 0.42 + 0.22 * math.sin(fase * 0.55)
+        az = 0.18 * math.cos(fase * 0.38)
+        cy_a, sy_a = math.cos(ay), math.sin(ay)
+        cx_a, sx_a = math.cos(ax), math.sin(ax)
+        cz_a, sz_a = math.cos(az), math.sin(az)
+
+        proy = []
+        paso_n = 2 if es_mini else 1
+        for i, (x, y, z, es_g, tam) in enumerate(self._orbe_nodos):
+            px, py, z2, persp = self._rotar_proyectar_3d(x, y, z, cy_a, sy_a, cx_a, sx_a, cz_a, sz_a, cx, cy, r_esfera)
+            proy.append((px, py, z2, persp, es_g, tam))
+
+        # Precalcular segmentos de los 3 anillos giroscópicos 3D ordenados por hemisferio (atrás / adelante)
+        seg_anillos_back = []
+        seg_anillos_front = []
+        for r_rel, tx, tz, v_m, es_dor, n_seg in self._orbe_anillos_3d:
+            n_s = max(16, n_seg // 2) if es_mini else n_seg
+            a_spin = fase * v_m
+            ct_x, st_x = math.cos(tx + 0.25 * math.sin(fase * 0.4)), math.sin(tx + 0.25 * math.sin(fase * 0.4))
+            ct_z, st_z = math.cos(tz + a_spin * 0.35), math.sin(tz + a_spin * 0.35)
+            pts_ring = []
+            for s_i in range(n_s + 1):
+                ang = a_spin + (2.0 * math.pi * s_i) / float(n_s)
+                rx0, ry0, rz0 = math.cos(ang) * r_rel, math.sin(ang) * r_rel, 0.0
+                # Inclinar anillo en X y Z
+                ry1 = ry0 * ct_x - rz0 * st_x
+                rz1 = ry0 * st_x + rz0 * ct_x
+                rx2 = rx0 * ct_z - ry1 * st_z
+                ry2 = rx0 * st_z + ry1 * ct_z
+                px, py, z2, persp = self._rotar_proyectar_3d(rx2, ry2, rz1, cy_a, sy_a, cx_a, sx_a, cz_a, sz_a, cx, cy, r_esfera)
+                pts_ring.append((px, py, z2, persp))
+
+            for s_i in range(n_s):
+                # Huecos estilizados cada 7 segmentos para aspecto holográfico flotante
+                if s_i % 7 == 0:
+                    continue
+                p0, p1 = pts_ring[s_i], pts_ring[s_i + 1]
+                z_mid = 0.5 * (p0[2] + p1[2])
+                item = (z_mid, p0[0], p0[1], p1[0], p1[1], es_dor, 0.5 * (p0[3] + p1[3]))
+                if z_mid < 0.0:
+                    seg_anillos_back.append(item)
+                else:
+                    seg_anillos_front.append(item)
+
+        # ---- CAPA 2: HEMISFERIO TRASERO (z < 0 -> PROFUNDIDAD TRANSLÚCIDA) ----
+        if not es_mini:
+            for i, j, es_gold in self._orbe_aristas:
+                p0, p1 = proy[i], proy[j]
+                z_mid = 0.5 * (p0[2] + p1[2])
+                if z_mid < 0.0:
+                    prof = max(0.0, min(1.0, (z_mid + 1.1) / 1.1))
+                    col_e = self._rgba(c_acc if es_gold else c_deep, int(24 + 52 * prof))
+                    p.setPen(QPen(col_e, 0.85 if es_full else 0.65))
+                    p.drawLine(QPointF(p0[0], p0[1]), QPointF(p1[0], p1[1]))
+
+        seg_anillos_back.sort(key=lambda t: t[0])
+        for z_m, x0, y0, x1, y1, es_dor, persp in seg_anillos_back:
+            prof = max(0.0, min(1.0, (z_m + 1.1) / 1.1))
+            col_r = self._rgba(c_acc if es_dor else c_deep, int(38 + 65 * prof))
+            p.setPen(QPen(col_r, max(0.9, radio * 0.022 * persp), Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+
+        p.setPen(Qt.NoPen)
+        for idx_n in range(0, len(proy), paso_n):
+            px, py, z2, persp, es_g, tam = proy[idx_n]
+            if z2 < 0.0:
+                prof = max(0.0, min(1.0, (z2 + 1.1) / 1.1))
+                rn = max(0.8, (radio * 0.018) * tam * persp)
+                p.setBrush(self._rgba(c_acc if es_g else c_pri, int(35 + 60 * prof)))
+                p.drawEllipse(QPointF(px, py), rn, rn)
+
+        # ---- CAPA 3: NÚCLEO VOLUMÉTRICO CENTRAL (PLASMA DORADO + CIAN) ----
+        r_cor = radio * (0.34 + 0.045 * pulso_n)
+        grad_core = QRadialGradient(cx, cy, r_cor)
+        grad_core.setColorAt(0.0, c_ice)
+        grad_core.setColorAt(0.26, self._rgba(c_acc, 240))
+        grad_core.setColorAt(0.58, self._rgba(c_pri, 175))
+        grad_core.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(grad_core))
+        p.drawEllipse(QPointF(cx, cy), r_cor, r_cor)
+
+        # Mini-anillo central vivo
+        r_c_ring = radio * (0.20 + 0.02 * pulso_n)
+        rect_cr = QRectF(cx - r_c_ring, cy - r_c_ring, r_c_ring * 2.0, r_c_ring * 2.0)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(self._rgba(c_acc, 230), max(1.1, radio * 0.024), Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(rect_cr, int((-self.angulo * 2.3) * 16), 140 * 16)
+        p.drawArc(rect_cr, int((-self.angulo * 2.3 + 180) * 16), 110 * 16)
+
+        # ---- CAPA 4: HEMISFERIO DELANTERO (z >= 0 -> VOLUMEN 3D BRILLANTE) ----
+        if not es_mini:
+            aristas_front = []
+            for i, j, es_gold in self._orbe_aristas:
+                p0, p1 = proy[i], proy[j]
+                z_mid = 0.5 * (p0[2] + p1[2])
+                if z_mid >= 0.0:
+                    aristas_front.append((z_mid, p0[0], p0[1], p1[0], p1[1], es_gold))
+            aristas_front.sort(key=lambda t: t[0])
+            for z_m, x0, y0, x1, y1, es_gold in aristas_front:
+                prof = max(0.0, min(1.0, z_m / 1.05))
+                col_e = self._rgba(c_acc if es_gold else c_sec, int(90 + 145 * prof))
+                p.setPen(QPen(col_e, (1.0 + 0.7 * prof) if es_full else (0.75 + 0.45 * prof)))
+                p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+
+            # Filamentos radiales holográficos sobresaliendo de la esfera 3D
+            for x0, y0, z0, x1, y1, z1, es_g in self._orbe_rayos:
+                px0, py0, z_a, _ = self._rotar_proyectar_3d(x0, y0, z0, cy_a, sy_a, cx_a, sx_a, cz_a, sz_a, cx, cy, r_esfera)
+                px1, py1, z_b, persp_b = self._rotar_proyectar_3d(x1, y1, z1, cy_a, sy_a, cx_a, sx_a, cz_a, sz_a, cx, cy, r_esfera)
+                if z_b >= -0.15:
+                    prof = max(0.0, min(1.0, (z_b + 0.15) / 1.25))
+                    col_f = self._rgba(c_acc if es_g else c_pri, int(95 + 150 * prof))
+                    p.setPen(QPen(col_f, 1.3 if es_full else 0.9, Qt.SolidLine, Qt.RoundCap))
+                    p.drawLine(QPointF(px0, py0), QPointF(px1, py1))
+                    if es_full:
+                        p.setPen(Qt.NoPen)
+                        p.setBrush(self._rgba(c_ice if not es_g else c_acc, int(140 + 115 * prof)))
+                        rt = max(1.2, 2.0 * persp_b)
+                        p.drawEllipse(QPointF(px1, py1), rt, rt)
+
+        seg_anillos_front.sort(key=lambda t: t[0])
+        for z_m, x0, y0, x1, y1, es_dor, persp in seg_anillos_front:
+            prof = max(0.0, min(1.0, z_m / 1.05))
+            base_c = c_acc if es_dor else c_pri
+            # Halo de brillo del arco 3D
+            if es_full:
+                p.setPen(QPen(self._rgba(base_c, int(55 + 65 * prof)), max(2.8, radio * 0.048 * persp), Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+            p.setPen(QPen(self._rgba(base_c, int(150 + 105 * prof)), max(1.3, radio * 0.026 * persp), Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+
+        # Nodos frontales ordenados por Z (con destello)
+        nodos_front = [proy[i] for i in range(0, len(proy), paso_n) if proy[i][2] >= 0.0]
+        nodos_front.sort(key=lambda t: t[2])
+        p.setPen(Qt.NoPen)
+        for px, py, z2, persp, es_g, tam in nodos_front:
+            prof = max(0.0, min(1.0, z2 / 1.05))
+            rn = max(1.1, (radio * (0.020 if es_full else 0.025)) * tam * persp)
+            col_n = c_acc if es_g else c_sec
+            if es_full or es_g:
+                p.setBrush(self._rgba(col_n, int(55 + 75 * prof)))
+                p.drawEllipse(QPointF(px, py), rn * 2.1, rn * 2.1)
+            p.setBrush(self._rgba(c_acc if es_g else c_ice, int(155 + 100 * prof)))
+            p.drawEllipse(QPointF(px, py), rn, rn)
+
     def _dibujar_nucleo(self, p: QPainter, cx: float, cy: float, radio: float) -> None:
+        if self.cfg.estilo_nucleo == "orbe_3d":
+            self._dibujar_orbe_3d(p, cx, cy, radio)
+            return
+
         c_pri, c_sec, c_acc = self._paleta_activa()
         pulso_norm = 0.5 + 0.5 * math.sin(self.pulso)
 
@@ -696,6 +1007,7 @@ class UniversalHolographicHUD(QWidget):
         p.setBrush(c_pri)
         p.drawEllipse(QPointF(cx, cy), r_core, r_core)
 
+
     def _dibujar_boton_barra(self, p: QPainter, key: str, texto: str, rect: QRectF, activo: bool = False, peligro: bool = False) -> None:
         self.zonas_botones[key] = rect
         c_pri, c_sec, c_acc = self._paleta_activa()
@@ -728,7 +1040,7 @@ class UniversalHolographicHUD(QWidget):
 
         rect = QRectF(1.5, 1.5, w - 3.0, h - 3.0)
         p.setPen(QPen(c_pri, 1.8))
-        p.setBrush(QColor(7, 19, 30, 232))
+        p.setBrush(QColor(5, 16, 32, 234))
         p.drawRoundedRect(rect, 14.0, 14.0)
 
         self.zona_nucleo = QRectF(8, 9, 48, 48)
@@ -761,8 +1073,8 @@ class UniversalHolographicHUD(QWidget):
 
         rect = QRectF(1.5, 1.5, w - 3.0, h - 3.0)
         grad_bg = QLinearGradient(0, 0, w, h)
-        grad_bg.setColorAt(0.0, QColor(8, 22, 36, 232))
-        grad_bg.setColorAt(1.0, QColor(5, 14, 24, 238))
+        grad_bg.setColorAt(0.0, QColor(6, 18, 36, 234))
+        grad_bg.setColorAt(1.0, QColor(4, 11, 24, 240))
         p.setPen(QPen(c_pri, 1.8))
         p.setBrush(grad_bg)
         p.drawRoundedRect(rect, 12.0, 12.0)
@@ -804,7 +1116,7 @@ class UniversalHolographicHUD(QWidget):
 
         p.setPen(c_acc)
         p.setFont(QFont("Monospace", 7))
-        p.drawText(QRectF(110, 104, w - 120, 20), Qt.AlignLeft | Qt.AlignVCenter, f"1 Clic Reactor: Fullscreen · GPU {tel['gpu_temp']}")
+        p.drawText(QRectF(110, 104, w - 120, 20), Qt.AlignLeft | Qt.AlignVCenter, f"1 Clic {'Orbe 3D' if self.cfg.estilo_nucleo == 'orbe_3d' else 'Reactor'}: Fullscreen · GPU {tel['gpu_temp']}")
 
     def _dibujar_tarjeta_panel(self, p: QPainter, rect: QRectF, titulo: str) -> None:
         c_pri, c_sec, c_acc = self._paleta_activa()
@@ -904,9 +1216,9 @@ class UniversalHolographicHUD(QWidget):
 
         # Columna 2: Reactor Arc y Redes PyTorch
         card_core = QRectF(c2_x, top_y, col_w, col_h)
-        self._dibujar_tarjeta_panel(p, card_core, "NÚCLEO REACTOR & REDES PYTORCH (CUDA)")
+        self._dibujar_tarjeta_panel(p, card_core, "ORBE HOLOGRÁFICO 3D & REDES PYTORCH (CUDA)" if self.cfg.estilo_nucleo == "orbe_3d" else "NÚCLEO REACTOR & REDES PYTORCH (CUDA)")
         rcx, rcy = card_core.center().x(), top_y + col_h * 0.32
-        rad = min(col_w * 0.30, col_h * 0.22)
+        rad = min(col_w * 0.34, col_h * 0.245) if self.cfg.estilo_nucleo == "orbe_3d" else min(col_w * 0.30, col_h * 0.22)
         self.zona_nucleo = QRectF(rcx - rad, rcy - rad, rad * 2, rad * 2)
         self._dibujar_nucleo(p, rcx, rcy, rad)
 
@@ -973,7 +1285,7 @@ class UniversalHolographicHUD(QWidget):
 
         p.setPen(c_sec)
         p.setFont(QFont("Monospace", 8))
-        p.drawText(QRectF(32, h - 42, w - 64, 22), Qt.AlignLeft | Qt.AlignVCenter, f"ÚLTIMA ACTIVIDAD: {self.ultimo_comando[:95]}   |   1 Clic Reactor o ESC: Volver a Ventana")
+        p.drawText(QRectF(32, h - 42, w - 64, 22), Qt.AlignLeft | Qt.AlignVCenter, f"ÚLTIMA ACTIVIDAD: {self.ultimo_comando[:95]}   |   1 Clic Orbe 3D o ESC: Volver a Ventana")
 
     def paintEvent(self, event) -> None:
         tel = self._leer_telemetria_segura()

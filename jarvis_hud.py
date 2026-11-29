@@ -74,18 +74,19 @@ def obtener_config_jarvis():
         agent_id="jarvis",
         nombre="J.A.R.V.I.S. MARK XIV",
         acronimo="JUST A RATHER VERY INTELLIGENT SYSTEM",
-        subtitulo_sistema="UNIFIED NEURAL OS · FI-UNAM",
-        estilo_nucleo="reactor",
+        subtitulo_sistema="STARK NEURAL OS · FI-UNAM",
+        estilo_nucleo="orbe_3d",
         ipc_estado_path=str(ARCHIVO_ESTADO_HUD),
         flag_silencio_path=str(DIRECTORIO_BASE / ".modo_silencio_activo"),
         memoria_path=str(DIRECTORIO_BASE / "memoria_jarvis.json"),
-        color_primario="#00F59B",
-        color_secundario="#00D4FF",
-        color_acento="#FFC845",
-        color_fondo="#07131E",
-        color_alerta="#FF3B5C",
+        color_primario="#00C8FF",      # Azul cian holográfico Stark
+        color_secundario="#5CE1FF",    # Azul hielo luminoso
+        color_acento="#FFB830",        # Dorado Stark
+        color_fondo="#050F1E",         # Azul noche translúcido
+        color_alerta="#FF3B5C",        # Rojo alerta / silenciado
         posicion_slot=0,
     )
+
 
 
 if __name__ == "__main__":
