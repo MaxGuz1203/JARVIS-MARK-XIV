@@ -249,46 +249,37 @@ class UniversalHolographicHUD(QWidget):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(_crear_icono_bandeja(self.cfg.color_primario, self.cfg.color_acento), self)
-        self.tray.setToolTip(f"{self.cfg.nombre} — Clic para mostrar/ocultar")
+        self.tray.setToolTip(f"{self.cfg.nombre} — Clic para mostrar / opciones")
 
-        menu = QMenu()
-        act_show = QAction(f"Mostrar {self.cfg.nombre}", menu)
-        act_show.triggered.connect(lambda: self.mostrar_desde_oculto("normal"))
-        menu.addAction(act_show)
+        # Guardar referencias en self para evitar garbage collection del QMenu en PySide6/GNOME
+        self._tray_menu = QMenu(self)
+        self._tray_actions = []
 
-        act_full = QAction("Centro de Comando (Fullscreen)", menu)
-        act_full.triggered.connect(lambda: self.mostrar_desde_oculto("fullscreen"))
-        menu.addAction(act_full)
+        def _add_act(texto: str, slot):
+            act = QAction(texto, self._tray_menu)
+            act.triggered.connect(slot)
+            self._tray_menu.addAction(act)
+            self._tray_actions.append(act)
+            return act
 
-        act_mini = QAction("Modo Mini", menu)
-        act_mini.triggered.connect(lambda: self.mostrar_desde_oculto("mini"))
-        menu.addAction(act_mini)
+        _add_act(f"Mostrar {self.cfg.nombre}", lambda: self.mostrar_desde_oculto("normal"))
+        _add_act("Centro de Comando (Fullscreen)", lambda: self.mostrar_desde_oculto("fullscreen"))
+        _add_act("Modo Mini", lambda: self.mostrar_desde_oculto("mini"))
+        _add_act("Alternar Modo Dúo", self.alternar_duo)
+        _add_act("Silenciar / Activar", self.alternar_silencio)
 
-        act_duo = QAction("Alternar Modo Dúo", menu)
-        act_duo.triggered.connect(self.alternar_duo)
-        menu.addAction(act_duo)
+        self._tray_menu.addSeparator()
+        _add_act("Mostrar / Recuperar J.U.L.I.E.T.A.", self._recuperar_julieta_desde_bandeja)
+        _add_act("Mostrar TODOS en Modo Dúo", self._mostrar_todos_en_duo)
 
-        menu.addSeparator()
-        act_jul = QAction("Mostrar / Recuperar J.U.L.I.E.T.A.", menu)
-        act_jul.triggered.connect(self._recuperar_julieta_desde_bandeja)
-        menu.addAction(act_jul)
+        self._tray_menu.addSeparator()
+        _add_act("Ocultar ventana", self.ocultar_ventana_hud)
+        _add_act("Salir del HUD completamente", self.salir_definitivamente)
 
-        act_all = QAction("Mostrar TODOS en Modo Dúo", menu)
-        act_all.triggered.connect(self._mostrar_todos_en_duo)
-        menu.addAction(act_all)
-
-        act_mute = QAction("Silenciar / Activar", menu)
-        act_mute.triggered.connect(self.alternar_silencio)
-        menu.addAction(act_mute)
-
-        menu.addSeparator()
-        act_quit = QAction("Salir del HUD completamente", menu)
-        act_quit.triggered.connect(self.salir_definitivamente)
-        menu.addAction(act_quit)
-
-        self.tray.setContextMenu(menu)
+        self.tray.setContextMenu(self._tray_menu)
         self.tray.activated.connect(self._clic_bandeja)
         self.tray.show()
+
 
     def _recuperar_julieta_desde_bandeja(self) -> None:
         try:
@@ -581,16 +572,32 @@ class UniversalHolographicHUD(QWidget):
             self.show()
             self.raise_()
             self.activateWindow()
+            QTimer.singleShot(80, lambda: (self.show(), self.raise_(), self.activateWindow()))
         self._registrar_presencia()
 
+
     def ocultar_ventana_hud(self) -> None:
-        """Oculta la ventana con '×' dejando vivo el ícono en la barra superior y la escucha IPC/voz."""
+        """Oculta la ventana con '×' dejando vivo el ícono en la barra superior, Ctrl+Alt+J y escucha por voz."""
         self.oculto = True
         if self.isFullScreen():
             self.setWindowState(Qt.WindowNoState)
             self.showNormal()
         self.hide()
         self._registrar_presencia()
+        if shutil.which("notify-send"):
+            try:
+                subprocess.Popen(
+                    [
+                        "notify-send", "-u", "low", "-t", "3500",
+                        f"{self.cfg.nombre} en segundo plano",
+                        "Recupéralo en el ícono azul superior, con Ctrl+Alt+J o diciendo 'Jarvis, muestra tu ventana'.",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                pass
+
 
     def salir_definitivamente(self) -> None:
         self._tel_activo = False

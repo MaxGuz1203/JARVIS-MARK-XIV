@@ -2378,7 +2378,7 @@ def bucle_comandos_voz_post_inicio() -> None:
         "demostración", "demostracion", "demuestra", "investiga",
         "apaga la laptop", "apaga el sistema", "cierra todas", "cierra todo",
         "pizarra limpia", "acomoda", "protocolo", "fiesta en casa", "bitácora", "bitacora",
-        "modo sigilo", "correo", "gmail", "classroom", "recuerda", "memoria", "pantalla completa", "modo mini", "hazte mini", "modo duo", "modo dúo", "cierra tu ventana", "quita tu ventana", "muestra tu ventana", "muestra a julieta", "ventana de julieta", "muestra los dos", "abre el hud", "abre tu ventana",
+        "modo sigilo", "correo", "gmail", "classroom", "recuerda", "memoria", "pantalla completa", "modo mini", "hazte mini", "modo duo", "modo dúo", "cierra tu ventana", "quita tu ventana", "muestra tu ventana", "vuelve a poner tu ventana", "pon tu ventana", "regresa tu ventana", "haz un codigo", "haz un script", "crea un script", "escribe un codigo", "programa en python", "codigo en", "alarma", "pon una alarma", "temporizador", "clima", "qué hora", "que hora", "qué día", "que dia", "qué fecha", "que fecha", "despiértame", "despiertame", "muestra a julieta", "ventana de julieta", "muestra los dos", "abre el hud", "abre tu ventana",
         "ventanas completas", "maximiza", "soren", "alessa", "modo silencio", "no me molestes",
         "despierta", "ahorro de batería", "ahorro de bateria", "ya entregué", "ya entregue",
         "clipea", "saca un clip", "graba mi pantalla", "detén la grabación", "deten la grabacion",
@@ -2822,7 +2822,11 @@ def _escuchar_doble_palmada_nativa(modo_prueba: bool = False, verificar_bloqueo:
 
 
 
+from jarvis_utilidades import iniciar_daemon_alarmas
+
+
 def iniciar_escucha_palmadas() -> None:
+    iniciar_daemon_alarmas(tomar_propiedad=True)
     if BLOQUEAR_AL_ARRANCAR:
         try:
             asegurar_pantalla_bloqueada_al_inicio()

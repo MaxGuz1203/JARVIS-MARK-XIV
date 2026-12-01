@@ -246,3 +246,53 @@ def info_intent_net() -> str:
         n_head = sum(p.numel() for p in _MOTOR_INTENT.cabeza.parameters())
         return f"PyTorch IntentNet v3 (MiniLM TL) ACTIVA en {dev} (Cabeza: {n_head:,} params | ValAcc: {_MOTOR_INTENT.val_acc*100:.1f}%)"
     return f"PyTorch IntentNet v3 lista en {dev} (ejecuta entrenar_intent_nn.py --entrenar)"
+
+
+# === VETO ANTI-SECUESTRO SPOTIFY PARA UTILIDADES LOCALES ===
+def _instalar_veto_spotify_utilidades() -> None:
+    try:
+        from jarvis_utilidades import es_consulta_utilidad_local
+        from jarvis_coder import es_peticion_codigo
+    except Exception:
+        return
+
+    def _aplicar_veto_resultado(texto: str, res):
+        if not texto or not (es_consulta_utilidad_local(texto) or es_peticion_codigo(texto)):
+            return res
+        if isinstance(res, dict):
+            cls_val = str(res.get("intencion") or res.get("clase") or "").lower()
+            if cls_val == "musica_spotify":
+                if "intencion" in res:
+                    res["intencion"] = "conversacion_general"
+                if "clase" in res:
+                    res["clase"] = "conversacion_general"
+                res["ood"] = True
+                res["confianza"] = 0.92
+            return res
+        if isinstance(res, tuple) and len(res) >= 2 and str(res[0]).lower() == "musica_spotify":
+            return ("conversacion_general", *res[1:])
+        return res
+
+    g = globals()
+    for nombre, obj in list(g.items()):
+        if isinstance(obj, type):
+            for meth in ("predecir", "clasificar", "inferir"):
+                fn = getattr(obj, meth, None)
+                if callable(fn) and not getattr(fn, "_veto_util_wrapped", False):
+                    def _mk_m(f_orig):
+                        def _wrap(self, texto, *a, **kw):
+                            return _aplicar_veto_resultado(str(texto), f_orig(self, texto, *a, **kw))
+                        _wrap._veto_util_wrapped = True
+                        return _wrap
+                    setattr(obj, meth, _mk_m(fn))
+        elif callable(obj) and any(k in nombre for k in ("predecir", "clasificar")) and "intencion" in nombre:
+            if not getattr(obj, "_veto_util_wrapped", False):
+                def _mk_f(f_orig):
+                    def _wrap(texto, *a, **kw):
+                        return _aplicar_veto_resultado(str(texto), f_orig(texto, *a, **kw))
+                    _wrap._veto_util_wrapped = True
+                    return _wrap
+                g[nombre] = _mk_f(obj)
+
+
+_instalar_veto_spotify_utilidades()

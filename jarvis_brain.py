@@ -1080,7 +1080,7 @@ def _manejar_orden_ventana_hud(texto_usuario: str) -> str | None:
         _enviar_modo_hud("ocultar")
         return "Ventana holográfica ocultada, señor. Puede recuperarla desde la barra superior o pidiéndomelo."
 
-    if any(k in t for k in ("muestra tu ventana", "abre tu ventana", "abre el hud", "muestra el hud")):
+    if any(k in t for k in ("muestra tu ventana", "abre tu ventana", "abre el hud", "muestra el hud", "vuelve a poner tu ventana", "pon tu ventana", "regresa tu ventana", "vuelve a aparecer")):
         _enviar_modo_hud("normal")
         return "Desplegando interfaz holográfica nuevamente, señor."
 
@@ -1108,3 +1108,83 @@ if not getattr(OrquestadorJarvis, "_hud_universal_hook", False):
 
     OrquestadorJarvis.procesar_instruccion = _procesar_con_hud_universal
     OrquestadorJarvis._hud_universal_hook = True
+
+
+# === HOOK UTILIDADES LOCALES Y CONTEXTO TEMPORAL REAL ===
+from jarvis_utilidades import (
+    iniciar_daemon_alarmas as _iniciar_daemon_alarmas_util,
+    manejar_utilidades_locales as _manejar_utilidades_locales_util,
+    obtener_contexto_temporal_prompt as _obtener_ctx_tiempo_util,
+)
+
+if not getattr(OrquestadorJarvis, "_utilidades_locales_hook", False):
+    _prev_proc_util = OrquestadorJarvis.procesar_instruccion
+
+    def _procesar_con_utilidades_locales(self, texto_usuario: str, *args, **kwargs):
+        _iniciar_daemon_alarmas_util(tomar_propiedad=False)
+        resp_local = _manejar_utilidades_locales_util(texto_usuario)
+        if resp_local is not None:
+            return resp_local, True
+        return _prev_proc_util(self, texto_usuario, *args, **kwargs)
+
+    OrquestadorJarvis.procesar_instruccion = _procesar_con_utilidades_locales
+    OrquestadorJarvis._utilidades_locales_hook = True
+
+if "generar_con_modelo_activo" in globals() and not getattr(generar_con_modelo_activo, "_tiempo_inyectado", False):
+    _prev_gen_modelo = generar_con_modelo_activo
+
+    def _generar_con_tiempo_real(*args, **kwargs):
+        ctx = _obtener_ctx_tiempo_util()
+        nuevos_args = list(args)
+        inyectado = False
+
+        # Inyectar en el primer argumento de prompt válido (sin tocar API keys ni nombres de modelo)
+        for idx, val in enumerate(nuevos_args):
+            if isinstance(val, str) and val.strip() and not val.startswith("AIza") and not val.startswith("gemini-"):
+                if "CONTEXTO TEMPORAL REAL CDMX" not in val:
+                    nuevos_args[idx] = f"{ctx}\n{val}"
+                inyectado = True
+                break
+            if isinstance(val, list) and val:
+                copia = list(val)
+                for j, item in enumerate(copia):
+                    if isinstance(item, str) and item.strip():
+                        if "CONTEXTO TEMPORAL REAL CDMX" not in item:
+                            copia[j] = f"{ctx}\n{item}"
+                        nuevos_args[idx] = copia
+                        inyectado = True
+                        break
+                if inyectado:
+                    break
+
+        if not inyectado:
+            for k in ("prompt", "contenido", "contents", "mensaje", "texto"):
+                if k in kwargs and isinstance(kwargs[k], str) and kwargs[k].strip():
+                    if "CONTEXTO TEMPORAL REAL CDMX" not in kwargs[k]:
+                        kwargs[k] = f"{ctx}\n{kwargs[k]}"
+                    break
+
+        return _prev_gen_modelo(*nuevos_args, **kwargs)
+
+    _generar_con_tiempo_real._tiempo_inyectado = True
+    generar_con_modelo_activo = _generar_con_tiempo_real
+
+
+# === HOOK MOTOR DE CÓDIGO AUTOVERIFICABLE (jarvis_coder) ===
+from jarvis_coder import (
+    es_peticion_codigo as _es_peticion_codigo_forge,
+    manejar_peticion_codigo as _manejar_peticion_codigo_forge,
+)
+
+if not getattr(OrquestadorJarvis, "_coder_forge_hook", False):
+    _prev_proc_coder = OrquestadorJarvis.procesar_instruccion
+
+    def _procesar_con_coder_forge(self, texto_usuario: str, *args, **kwargs):
+        if _es_peticion_codigo_forge(texto_usuario):
+            resp_code = _manejar_peticion_codigo_forge(texto_usuario, orquestador=self)
+            if resp_code is not None:
+                return resp_code, True
+        return _prev_proc_coder(self, texto_usuario, *args, **kwargs)
+
+    OrquestadorJarvis.procesar_instruccion = _procesar_con_coder_forge
+    OrquestadorJarvis._coder_forge_hook = True

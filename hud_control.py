@@ -71,6 +71,19 @@ def controlar_julieta(accion: str = "show") -> None:
         )
 
 
+def alternar_jarvis() -> None:
+    """Si el HUD está oculto o cerrado lo muestra; si está visible lo oculta."""
+    reg = Path("/tmp/jarvis_agents_hud/jarvis.json")
+    visible = False
+    if _proceso_activo("jarvis_hud.py") and reg.exists():
+        try:
+            st = json.loads(reg.read_text(encoding="utf-8"))
+            visible = st.get("modo") != "oculto"
+        except Exception:
+            visible = True
+    controlar_jarvis("ocultar" if visible else "normal")
+
+
 def activar_duo_todos(activar: bool = True) -> None:
     sys.path.insert(0, str(HOME / "jarvis"))
     from jarvis_hud_base import establecer_estado_duo_global
@@ -85,7 +98,9 @@ if __name__ == "__main__":
     objetivo = sys.argv[1].lower() if len(sys.argv) > 1 else "todos"
     arg2 = sys.argv[2].lower() if len(sys.argv) > 2 else ""
 
-    if objetivo == "jarvis":
+    if objetivo == "toggle":
+        alternar_jarvis()
+    elif objetivo == "jarvis":
         controlar_jarvis(arg2 or "normal")
     elif objetivo == "julieta":
         controlar_julieta(arg2 or "show")
